@@ -11,7 +11,8 @@
     "start": "astro dev"
   },
   "dependencies": {
-    "@astrojs/node": "^8.3.4",
+    "@astrojs/vercel": "^7.8.2",
+    "@sparticuz/chromium": "^131.0.1",
     "@tensorflow-models/coco-ssd": "^2.2.2",
     "@tensorflow/tfjs-backend-cpu": "3.21.0",
     "@tensorflow/tfjs-converter": "^3.21.0",
@@ -21,6 +22,7 @@
     "google-auth-library": "^9.15.1",
     "pdfkit": "^0.21.0",
     "playwright": "^1.49.1",
+    "playwright-core": "^1.49.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -36,5 +38,8 @@
     "astro": "^4.15.0",
     "prettier-plugin-astro": "^0.14.1",
     "typescript": "^5.4.5"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

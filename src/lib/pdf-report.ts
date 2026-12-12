@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import PDFDocument from 'pdfkit';
-import { chromium } from 'playwright';
+import * as pdfkitModule from 'pdfkit';
+// @ts-expect-error - pdfkit ships no types for its standard-fonts subpath.
+import Helvetica from 'pdfkit/standard-fonts/Helvetica';
+import { launchChromium } from './chromium-launch';
 import { computeVerificationHash, type AuthUser, type SignedGradePayload } from './server-crypto';
+
+// pdfkit is bundled into the Vercel function, so its package-directory font
+// loading fails at runtime; register the bundled standard font up front.
+(pdfkitModule as any).registerStdFonts?.(Helvetica);
 import { LAB_REPORT_TITLE } from './lab-config';
 
 function escapeHtml(str: string): string {
@@ -529,7 +536,7 @@ export async function generateNonEditableReportPdf(params: {
     }
   }
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium();
   const pngPages: Buffer[] = [];
   try {
     const context = await browser.newContext({
@@ -578,7 +585,6 @@ export async function generateNonEditableReportPdf(params: {
         Subject: `Final Grade ${finalScore}/${grade.maxScore} (raw ${grade.score}, attempts penalty ${penalty.toFixed(1)}, skip penalty ${skipPenalty.toFixed(1)}) | Roll ${user.rollNo || '-'} | Hash ${verificationHash}`,
       },
     });
-
     const chunks: Buffer[] = [];
     doc.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
     doc.on('end', () => resolve(Buffer.concat(chunks)));

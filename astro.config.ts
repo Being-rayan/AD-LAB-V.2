@@ -1,12 +1,15 @@
 import { fileURLToPath } from 'node:url';
-import node from '@astrojs/node';
+import vercel from '@astrojs/vercel/serverless';
 import tutorialkit from '@tutorialkit/astro';
 import { defineConfig } from 'astro/config';
 
 export default defineConfig({
   output: 'hybrid',
-  adapter: node({
-    mode: 'standalone',
+  // Vercel serverless adapter (Build Output API). maxDuration 60s covers
+  // Playwright grading + PDF generation; memory scales with duration under
+  // Fluid Compute (this adapter version has no separate memory option).
+  adapter: vercel({
+    maxDuration: 60,
   }),
   devToolbar: {
     enabled: false,

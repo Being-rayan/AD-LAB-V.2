@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { chromium } from 'playwright';
+import { launchChromium } from './chromium-launch';
 import type { GradeCriterionResult } from './server-crypto';
 import type { CalculatorGradingData } from './variants';
 
@@ -70,7 +70,7 @@ export async function gradeCalculatorWithPlaywright(
     };
   const digitSeq = (value: string | number): string[][] => [...String(value)].map((d) => [d]);
   const { server, url } = await startTempServer(files);
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium();
   const pageErrors: string[] = [];
 
   try {

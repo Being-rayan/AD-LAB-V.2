@@ -21,7 +21,7 @@ by following the checklists in §10–§11.
 
 | Layer | Technology |
 |---|---|
-| Framework | Astro 4 (hybrid output: static lesson pages + server API routes), `@astrojs/node` adapter |
+| Framework | Astro 4 (hybrid output: static lesson pages + server API routes), `@astrojs/vercel/serverless` adapter (v7, Astro 4-compatible; `maxDuration: 60` in `astro.config.ts` — no separate memory option, Fluid Compute scales memory with duration) |
 | Tutorial engine | TutorialKit (`@tutorialkit/astro`, `@tutorialkit/runtime`, `@tutorialkit/react`) — renders lessons, sidebar, editor, terminal, preview |
 | Code execution | WebContainer (in-browser Node.js) via TutorialKit — student code runs client-side in a sandboxed container |
 | UI islands | React components hydrated with `client:load` inside MDX lessons |
@@ -59,6 +59,7 @@ src/
     client-auth.ts         Session + progress + draft storage in localStorage (§5, §8)
     server-crypto.ts       HMAC sign/verify for session tokens, grade tokens, PDF hashes
     fullscreen.ts          Fullscreen helpers + intentional-exit flag
+    chromium-launch.ts     Headless Chromium launcher (local Playwright / Vercel Sparticuz)
     playwright-grader.ts   Server-side project grading (headless Chromium)
     pdf-report.ts          Watermarked PDF generation (HTML → screenshot → permission-locked PDFKit)
     face-guard.ts          FaceGuard ML helpers (lazy face-api.js + COCO-SSD, prominent face, pose, challenges)
@@ -377,4 +378,4 @@ Before declaring any change done:
 - [ ] Project flow (if touched): grading applies attempts + skip penalties (final = raw − attempts − skip), PDF download shows name/roll number/face snapshot/timestamps/criteria/attempts+skip breakdown + file-structure, source-code, and FaceGuard-evidence appendix pages with watermark, and clear-on-submit wipes session/progress/drafts/attempts/skips/face data.
 - [ ] `.env.example` updated for any new env var; README updated for user-visible behavior changes.
 
-Deploy: push to the connected Git repo; Vercel builds with `npm run build` and serves `dist/server/entry.mjs` (function `maxDuration`/`memory` sized in `vercel.json` for grading/PDF). Set `AUTH_SECRET` (required), `PUBLIC_GOOGLE_CLIENT_ID` (real login) or `PUBLIC_ALLOW_DUMMY_LOGIN=true` (demo), `INSTRUCTOR_OVERRIDE_PIN` (FaceGuard override; server-only), and add the production origin to the Google OAuth client if using real login. `PUBLIC_FACE_GUARD` is read at build time — toggling it needs a rebuild/redeploy. FaceGuard monitoring itself runs on student devices, so Vercel load stays at static-asset + grading/PDF levels even for a full class.
+Deploy: push to the connected Git repo; Vercel builds with `npm run build` using the `@astrojs/vercel/serverless` adapter (Build Output API in `.vercel/output`; function `maxDuration: 60` configured in `astro.config.ts`, memory scales via Fluid Compute). `vercel.json` keeps only `framework` + the COOP/COEP headers (WebContainer isolation) — do **not** re-add `buildCommand`/`outputDirectory`/`functions` pointing at a Node entry file. Server grading/PDF launch Chromium via `src/lib/chromium-launch.ts`: local Playwright Chromium in dev, `playwright-core` + `@sparticuz/chromium@131` (pinned to match `playwright` 1.49.x) when `VERCEL` is set; pdfkit standard fonts are registered via `registerStdFonts()` in `pdf-report.ts` because the bundled pdfkit cannot read its package directory (do not remove). Set the project's Node version to 20+ (the adapter derives the function runtime from the build Node; `engines.node >=20` is declared in `package.json`). Local preview of the production function: `npx vercel dev`, or run the built handler as smoke-tested during migration. Set `AUTH_SECRET` (required), `PUBLIC_GOOGLE_CLIENT_ID` (real login) or `PUBLIC_ALLOW_DUMMY_LOGIN=true` (demo), `INSTRUCTOR_OVERRIDE_PIN` (FaceGuard override; server-only), and add the production origin to the Google OAuth client if using real login. `PUBLIC_FACE_GUARD` is read at build time — toggling it needs a rebuild/redeploy. FaceGuard monitoring itself runs on student devices, so Vercel load stays at static-asset + grading/PDF levels even for a full class.
