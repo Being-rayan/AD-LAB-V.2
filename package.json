@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "astro": "astro",
-    "build": "astro check && astro build",
+    "build": "astro check && astro build && node scripts/fix-vercel-runtime.mjs",
     "dev": "astro dev",
     "preview": "astro preview",
     "start": "astro dev"
