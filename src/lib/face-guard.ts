@@ -30,7 +30,9 @@ export function generateTypedCode(): string {
 export const TYPED_CODE_ATTEMPTS = 3;
 
 export const FACE_MODEL_URL = '/models/face-api';
-export const MATCH_THRESHOLD = 0.6;
+/** Cross-session genuine matches on cheap webcams commonly land at
+ *  0.6–0.7 (lighting/pose drift), different people typically >0.75. */
+export const MATCH_THRESHOLD = 0.65;
 
 const VIRTUAL_CAM_RE = /(obs|virtual|manycam|snap\s*camera|vcam|fake|dummy|e2e|test)/i;
 

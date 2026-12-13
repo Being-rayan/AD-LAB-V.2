@@ -27,6 +27,7 @@ import { consumeIntentionalExit, enterAppFullscreen, isFullscreen } from '../lib
 export function AntiCheatGuard() {
   const [user, setUser] = useState<ClientUser | null>(null);
   const [violation, setViolation] = useState<string | null>(null);
+  const [needsFullscreen, setNeedsFullscreen] = useState(false);
   const wasFullscreenRef = useRef(false);
 
   useEffect(() => {
@@ -126,6 +127,26 @@ export function AntiCheatGuard() {
       wasFullscreenRef.current = nowFullscreen;
     };
 
+    // Fullscreen gate: browsers only enter fullscreen from a genuine click
+    // (automatic attempts after awaited sign-in/detection are rejected),
+    // and lesson navigations can drop fullscreen — so whenever signed in
+    // and not fullscreen, show a one-click gate overlay. Suppressed while
+    // FaceGuard enrollment/challenge/violation screens are active (their
+    // inputs must stay usable); it appears as soon as monitoring starts.
+    const faceBusy = () => {
+      const p = (window as unknown as { __tkFaceGuardPhase?: string }).__tkFaceGuardPhase;
+      return p === 'starting' || p === 'enroll' || p === 'challenge' || p === 'violation' || p === 'error';
+    };
+    const checkFullscreenGate = () => {
+      if (isFullscreen()) {
+        setNeedsFullscreen(false);
+        return;
+      }
+      if (!document.hidden && !faceBusy()) setNeedsFullscreen(true);
+    };
+    const gateTimer = window.setInterval(checkFullscreenGate, 1000);
+    document.addEventListener('astro:page-load', checkFullscreenGate);
+
     wasFullscreenRef.current = isFullscreen();
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('contextmenu', onContextMenu, true);
@@ -135,6 +156,8 @@ export function AntiCheatGuard() {
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => {
       window.clearInterval(devtoolsTimer);
+      window.clearInterval(gateTimer);
+      document.removeEventListener('astro:page-load', checkFullscreenGate);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('contextmenu', onContextMenu, true);
       window.removeEventListener('copy', onCopyPaste, true);
@@ -144,13 +167,44 @@ export function AntiCheatGuard() {
     };
   }, [user]);
 
-  if (!user || !violation) return null;
+  if (!user) return null;
 
   const handleContinue = async () => {
     setViolation(null);
+    setNeedsFullscreen(false);
     // This click is a genuine user gesture, so fullscreen re-entry is allowed.
     await enterAppFullscreen();
   };
+
+  if (!violation && needsFullscreen) {
+    return (
+      <div
+        className="fixed inset-0 z-[9997] flex items-center justify-center bg-black/70 p-4"
+        style={{ backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)' }}
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="Fullscreen required"
+      >
+        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-2 border-blue-500 shadow-2xl p-6 text-center">
+          <div className="text-4xl mb-2">⛶</div>
+          <h2 className="text-lg font-bold m-0">Full screen required</h2>
+          <p className="text-sm mt-2 mb-0">
+            Full-screen mode is required during the lab and is currently off (this also happens
+            when moving to the next lesson). Click below to re-enter full screen and continue.
+          </p>
+          <button
+            type="button"
+            onClick={handleContinue}
+            className="mt-4 px-5 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+          >
+            Enter Fullscreen — Continue
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!violation) return null;
 
   return (
     <div

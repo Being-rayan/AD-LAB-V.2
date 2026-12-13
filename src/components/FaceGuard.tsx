@@ -144,6 +144,7 @@ export function FaceGuard() {
 
   const triggerViolation = useCallback(
     (sub: string, reason: string) => {
+      console.info('[FaceGuard] trigger:', reason, JSON.stringify(countersRef.current));
       if (monitorTimerRef.current) window.clearInterval(monitorTimerRef.current);
       if (challengeTimerRef.current) window.clearTimeout(challengeTimerRef.current);
       monitorTimerRef.current = null;
@@ -233,12 +234,24 @@ export function FaceGuard() {
       const ok = await runTypedCodeChallenge();
       if (ok) {
         // Explicit identity check before resuming monitoring: the typed
-        // code only proves *someone* live is present.
-        const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+        // code only proves *someone* live is present. Poll several frames
+        // (the student has just been looking down typing the code — a
+        // single immediate frame routinely fails match/facing spuriously
+        // and caused repeated re-verification loops).
         const stored = descriptorsRef.current;
-        if (face && stored.length > 0 && fg.minDescriptorDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD) {
+        let matched = false;
+        let sawFace = false;
+        for (let i = 0; i < 8 && !matched; i++) {
+          const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+          if (face) {
+            sawFace = true;
+            if (stored.length > 0 && fg.minDescriptorDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD) matched = true;
+          }
+          if (!matched) await new Promise((r) => setTimeout(r, 500));
+        }
+        if (matched) {
           enterMonitoring(sub);
-        } else if (face) {
+        } else if (sawFace) {
           triggerViolation(sub, 'A different person was detected. Only the enrolled student may work on this lab.');
         } else {
           triggerViolation(sub, 'Face not detected. Please sit in front of the screen facing the camera.');
@@ -280,7 +293,7 @@ export function FaceGuard() {
           if (!face) {
             c.absent += 1;
             c.mismatch = 0;
-            if (c.absent >= 2) { // ~6s without a face at 3s ticks
+            if (c.absent >= 3) { // ~9s+ without a face at 3s ticks (detection itself can take seconds on slow CPUs)
               triggerViolation(sub, 'Face not detected. Please sit in front of the screen facing the camera.');
               return;
             }
@@ -368,6 +381,16 @@ export function FaceGuard() {
         setViolationReason('No face could be detected. Please sit in front of the camera in good light. Look directly at the camera.');
         go('violation');
         return false;
+      }
+      // Add the mean descriptor (renormalized) as an extra stable template.
+      const mean = new Array(128).fill(0) as number[];
+      for (const sample of samples) {
+        for (let i = 0; i < Math.min(128, sample.length); i++) mean[i] += sample[i] / samples.length;
+      }
+      const norm = Math.hypot(...mean);
+      if (norm > 0) {
+        for (let i = 0; i < mean.length; i++) mean[i] /= norm;
+        samples.push(mean);
       }
       descriptorsRef.current = samples;
       saveFaceDescriptors(sub, samples);
@@ -532,24 +555,33 @@ export function FaceGuard() {
         setViolationReason('Re-verification code was not entered correctly. Please try again, or ask your instructor for an override.');
         return;
       }
-      // Two consecutive clean checks: enrolled face, facing screen, no phone.
-      for (let i = 0; i < 2; i++) {
+      // Poll until two confirming samples match the enrolled templates.
+      // (Typing the code leaves the head tilted down, so the first frames
+      // often fail facing/match spuriously — requiring the first two
+      // consecutive frames to pass caused repeated re-verification loops.)
+      // A sample confirms when it matches and is either facing the screen
+      // or a strong match (<=0.5), with no phone in frame.
+      const stored = descriptorsRef.current;
+      let confirmations = 0;
+      const deadline = Date.now() + 12_000;
+      while (confirmations < 2 && Date.now() < deadline) {
         const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
-        const stored = descriptorsRef.current;
-        const phone = phoneModelRef.current
-          ? await fg.detectCellPhone(video, phoneModelRef.current).catch(() => false)
-          : false;
-        const ok =
-          !!face &&
-          stored.length > 0 &&
-          fg.minDescriptorDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD &&
-          fg.isFacingScreen(face) &&
-          !phone;
-        if (!ok) {
-          setViolationReason('Face not verified yet. Please sit in front of the camera, look at the screen, and keep phones away — then try again.');
-          return;
+        if (face && stored.length > 0) {
+          const dist = fg.minDescriptorDistance(face.descriptor, stored);
+          const phone = phoneModelRef.current
+            ? await fg.detectCellPhone(video, phoneModelRef.current).catch(() => false)
+            : false;
+          if (!phone && dist <= fg.MATCH_THRESHOLD && (fg.isFacingScreen(face) || dist <= 0.5)) {
+            confirmations += 1;
+            if (confirmations < 2) await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
         }
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      if (confirmations < 2) {
+        setViolationReason('Face not verified yet. Please sit in front of the camera, look at the screen, and keep phones away — then try again.');
+        return;
       }
       setViolationReason('');
       enterMonitoring(sub);

@@ -5,13 +5,15 @@ import { getAuthState, recordCheatEvent, type ClientUser } from '../lib/client-a
  * Remote-assistance spot checks via forced internet-off windows
  * (AGENTS.md §6/§7).
  *
- * During coding lessons that need no internet, at random intervals the
- * screen is BLOCKED behind a prompt asking the student to turn the
- * internet/Wi-Fi OFF. The app confirms the offline state with same-origin
- * pings before proceeding; trusted-input rate is measured in the 2 minutes
- * before vs. a 90s offline window (plus FaceGuard face-presence sampling),
- * then the student is blocked again until internet is restored (ping
- * confirmed). If local typing ceases/collapses while offline — the pattern
+ * During CODING sessions in lessons that need no internet, at random
+ * intervals a compact banner asks the student to turn Wi-Fi OFF. The app
+ * confirms the offline state with same-origin pings; EDITOR input rate is
+ * measured in the 2 minutes before vs. a 90s offline window (plus
+ * FaceGuard face-presence sampling), then Wi-Fi must be restored (ping
+ * confirmed) before the student can move to the next lesson — lesson
+ * navigations are intercepted while a check is running. Checks never
+ * start while the student is merely reading (no recent editor input), so
+ * reading pauses cannot trigger false alarms. If local typing ceases/collapses while offline — the pattern
  * of a remote helper who was driving the machine — a `connectivity-flag`
  * integrity event is recorded for the PDF. Passed/inconclusive checks are
  * not logged. Warn-only evidence for instructor follow-up — never an
@@ -19,7 +21,8 @@ import { getAuthState, recordCheatEvent, type ClientUser } from '../lib/client-a
  *
  * The schedule (`nextAt`, checks done) persists in sessionStorage keyed by
  * the student's sub, so lesson-page navigations/remounts do not reset the
- * clock. Trusted-input timestamps are tracked locally (last 6 minutes).
+ * clock. Trusted-input timestamps are tracked locally (last 6 minutes),
+ * separately for events targeting the code editor.
  * A web page cannot cut the machine's network itself; the student toggles
  * internet on the app's prompt and the app verifies via ping failure.
  */
@@ -102,6 +105,9 @@ export function InternetOffCheck() {
   const [remainingSec, setRemainingSec] = useState(0);
 
   const inputTimesRef = useRef<number[]>([]);
+  const editorInputTimesRef = useRef<number[]>([]);
+  const phaseRef = useRef<BannerPhase | null>(null);
+  const skipRestoreRef = useRef(false);
   const timerRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
   const runningRef = useRef(false);
@@ -122,10 +128,18 @@ export function InternetOffCheck() {
       if (!e.isTrusted) return;
       const now = Date.now();
       inputTimesRef.current.push(now);
+      const t = e.target as HTMLElement | null;
+      const ae = document.activeElement as HTMLElement | null;
+      const inEditor =
+        (!!t && typeof t.closest === 'function' && t.closest('.monaco-editor') !== null) ||
+        (!!ae && (ae.classList?.contains('inputarea') || ae.getAttribute?.('aria-label') === 'Editor content'));
+      if (inEditor) editorInputTimesRef.current.push(now);
       const cutoff = now - 6 * 60_000;
-      while (inputTimesRef.current.length > 0 && inputTimesRef.current[0] < cutoff) {
-        inputTimesRef.current.shift();
-      }
+      const prune = (arr: number[]) => {
+        while (arr.length > 0 && arr[0] < cutoff) arr.shift();
+      };
+      prune(inputTimesRef.current);
+      prune(editorInputTimesRef.current);
     };
     window.addEventListener('keydown', onInput, true);
     window.addEventListener('pointerdown', onInput, true);
@@ -133,6 +147,37 @@ export function InternetOffCheck() {
       window.removeEventListener('keydown', onInput, true);
       window.removeEventListener('pointerdown', onInput, true);
     };
+  }, [user?.sub]);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  // Wi-Fi must be ON to move to another lesson: while a check is running
+  // (waiting for Wi-Fi off / offline window / waiting for restore),
+  // intercept same-site navigations, cut the check straight to its restore
+  // phase, and let the student proceed only once Wi-Fi is ping-confirmed.
+  useEffect(() => {
+    if (!user?.sub) return;
+    const onClickCapture = (e: MouseEvent) => {
+      if (!phaseRef.current) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      try {
+        const url = new URL(anchor.href, window.location.origin);
+        if (url.origin !== window.location.origin) return;
+        if (url.pathname === window.location.pathname) return;
+      } catch {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      skipRestoreRef.current = true;
+      setPhase('on');
+    };
+    document.addEventListener('click', onClickCapture, true);
+    return () => document.removeEventListener('click', onClickCapture, true);
   }, [user?.sub]);
 
   useEffect(() => {
@@ -148,6 +193,9 @@ export function InternetOffCheck() {
 
     const countInWindow = (from: number, to: number) =>
       inputTimesRef.current.filter((t) => t >= from && t <= to).length;
+
+    const countEditorInWindow = (from: number, to: number) =>
+      editorInputTimesRef.current.filter((t) => t >= from && t <= to).length;
 
     const persistAndSchedule = (schedule: CheckSchedule) => {
       saveSchedule(sub, schedule);
@@ -177,58 +225,84 @@ export function InternetOffCheck() {
         defer(30_000, 60_000, done);
         return;
       }
+      // Only during an active CODING session: require recent editor input
+      // (typing code), never while merely reading the lesson — a
+      // reading-phase check blocks the student for no reason and its low
+      // baseline invites false alarms.
+      const gateNow = Date.now();
+      if (countEditorInWindow(gateNow - 60_000, gateNow) < 8) {
+        defer(30_000, 60_000, done);
+        return;
+      }
       runningRef.current = true;
       try {
         const promptAt = Date.now();
-        const baselineCount = countInWindow(promptAt - BASELINE_WINDOW_MS, promptAt);
+        const baselineCount = countEditorInWindow(promptAt - BASELINE_WINDOW_MS, promptAt);
         const baselineRate = Math.round((baselineCount / BASELINE_WINDOW_MS) * 60_000);
+        const baselineTotalRate = Math.round(
+          (countInWindow(promptAt - BASELINE_WINDOW_MS, promptAt) / BASELINE_WINDOW_MS) * 60_000
+        );
+        skipRestoreRef.current = false;
 
-        // BLOCKING prompt: proceed only once offline is confirmed by ping.
+        // Compact banner (NOT a full-screen cover): turn Wi-Fi OFF,
+        // ping-confirmed. A navigation attempt sets skipRestoreRef, which
+        // cuts straight to the restore phase below.
         setPhase('off');
-        console.info('[InternetOffCheck] prompting student to turn internet OFF (screen blocked)');
+        console.info('[InternetOffCheck] prompting student to turn internet OFF (coding session)');
         let offlineAt: number | null = null;
+        let aborted = false;
         let failStreak = 0;
-        while (!cancelledRef.current) {
-          if (!navigator.onLine) {
-            offlineAt = Date.now();
-            break;
-          }
+        while (!cancelledRef.current && !aborted) {
+          if (skipRestoreRef.current) { aborted = true; break; }
+          if (!navigator.onLine) { offlineAt = Date.now(); break; }
           if (await ping()) {
             failStreak = 0;
           } else {
             failStreak += 1;
-            if (failStreak >= 2) {
-              offlineAt = Date.now();
-              break;
-            }
+            if (failStreak >= 2) { offlineAt = Date.now(); break; }
           }
           await sleep(2500);
         }
-        if (cancelledRef.current || !offlineAt) return;
-
-        // Offline window: keep working locally; sample face presence.
-        setPhase('during');
-        setRemainingSec(Math.round(OFFLINE_WINDOW_MS / 1000));
-        let faceSamples = 0;
-        let facePresent = 0;
-        const faceTimer = window.setInterval(() => {
-          faceSamples += 1;
-          const present = (window as unknown as { __tkFacePresent?: boolean }).__tkFacePresent;
-          if (present) facePresent += 1;
-        }, 3000);
-        const countdownTimer = window.setInterval(() => {
-          setRemainingSec((s) => Math.max(0, s - 1));
-        }, 1000);
-        await sleep(OFFLINE_WINDOW_MS);
-        window.clearInterval(faceTimer);
-        window.clearInterval(countdownTimer);
         if (cancelledRef.current) return;
-        const offlineEnd = Date.now();
-        const duringCount = countInWindow(offlineAt, offlineEnd);
-        const duringRate = Math.round((duringCount / (offlineEnd - offlineAt)) * 60_000);
-        const facePct = faceSamples > 0 ? Math.round((facePresent / faceSamples) * 100) : null;
+        if (!aborted && !offlineAt) return;
+        if (skipRestoreRef.current) aborted = true;
+        const offlineStart = offlineAt ?? promptAt;
 
-        // BLOCKING prompt: internet back ON (ping-confirmed) to continue.
+        let duringCount = 0;
+        let duringRate = 0;
+        let facePct: number | null = null;
+        let offlineEndTs = offlineStart;
+        if (!aborted && offlineAt) {
+          // Offline window: keep coding locally; sample face presence.
+          // Sliced sleep so a navigation attempt can cut to restore.
+          setPhase('during');
+          setRemainingSec(Math.round(OFFLINE_WINDOW_MS / 1000));
+          let faceSamples = 0;
+          let facePresent = 0;
+          const faceTimer = window.setInterval(() => {
+            faceSamples += 1;
+            const present = (window as unknown as { __tkFacePresent?: boolean }).__tkFacePresent;
+            if (present) facePresent += 1;
+          }, 3000);
+          const countdownTimer = window.setInterval(() => {
+            setRemainingSec((s) => Math.max(0, s - 1));
+          }, 1000);
+          const windowStart = Date.now();
+          while (Date.now() - windowStart < OFFLINE_WINDOW_MS && !cancelledRef.current) {
+            if (skipRestoreRef.current) { aborted = true; break; }
+            await sleep(1000);
+          }
+          window.clearInterval(faceTimer);
+          window.clearInterval(countdownTimer);
+          if (cancelledRef.current) return;
+          offlineEndTs = Date.now();
+          duringCount = countEditorInWindow(offlineStart, offlineEndTs);
+          duringRate = Math.round((duringCount / Math.max(1000, offlineEndTs - offlineStart)) * 60_000);
+          facePct = faceSamples > 0 ? Math.round((facePresent / faceSamples) * 100) : null;
+        }
+
+        // Wi-Fi must be back ON before proceeding to the next lesson
+        // (navigation is also intercepted above while a check runs).
         setPhase('on');
         let restored = false;
         const restoreDeadline = Date.now() + RESTORE_TIMEOUT_MS;
@@ -242,15 +316,32 @@ export function InternetOffCheck() {
         if (cancelledRef.current) return;
         setPhase(null);
 
+        if (aborted) {
+          // Navigation cut the check short: reschedule without counting
+          // this check or logging anything (Wi-Fi restored above).
+          console.info('[InternetOffCheck] check aborted for lesson navigation; wifi restored:', restored);
+          defer(NEXT_MIN_MS, NEXT_MAX_MS, done);
+          return;
+        }
+
+        const duringTotalRate = Math.round(
+          (countInWindow(offlineStart, offlineEndTs) / Math.max(1000, offlineEndTs - offlineStart)) * 60_000
+        );
         const detail =
-          `Offline ${fmtTimeIST(offlineAt)}–${fmtTimeIST(offlineEnd)}: input ${baselineRate}/min before, ` +
-          `${duringRate}/min during` +
+          `Offline ${fmtTimeIST(offlineStart)}–${fmtTimeIST(offlineEndTs)}: editor input ${baselineRate}/min before, ` +
+          `${duringRate}/min during; total input ${baselineTotalRate}/min before, ${duringTotalRate}/min during` +
           (facePct !== null ? `; face present ${facePct}%` : '') +
           `; internet restored: ${restored ? 'yes' : 'not detected'}`;
-        // Only the suspicious outcome is logged: local typing ceased/collapsed
-        // while offline (possible remote assistance was driving before).
-        // Passed/inconclusive (low baseline) checks are not recorded.
-        if (baselineRate >= 8 && (duringCount === 0 || duringRate < 0.1 * baselineRate)) {
+        // Only a genuine collapse is logged: the student WAS coding in the
+        // editor before AND stopped interacting altogether while offline
+        // (possible remote assistance). A reading pause (total input
+        // continues) is inconclusive and never flagged.
+        if (
+          baselineRate >= 8 &&
+          baselineTotalRate >= 8 &&
+          (duringCount === 0 || duringRate < 0.1 * baselineRate) &&
+          duringTotalRate < 0.5 * baselineTotalRate
+        ) {
           recordCheatEvent(currentSub, 'connectivity-flag', detail);
         }
         console.info(`[InternetOffCheck] check complete: ${detail}`);
@@ -296,29 +387,22 @@ export function InternetOffCheck() {
     );
   }
 
-  // Blocking phases: full-screen blurred overlay until the required
-  // internet state is ping-confirmed. z-index below FaceGuard overlays
-  // (9996) so identity screens remain usable if one triggers.
+  // Compact banner for the off/on phases (same footprint as the 'during'
+  // banner — the lesson stays visible/usable around it). The check itself
+  // still gates progression: offline/restore are ping-confirmed, and
+  // lesson navigation is intercepted until Wi-Fi is back ON.
   const turningOff = phase === 'off';
   return (
     <div
-      className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/70 p-4"
-      style={{ backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}
-      role="alertdialog"
-      aria-modal="true"
-      aria-label="Internet check required"
+      className="fixed top-16 left-1/2 -translate-x-1/2 z-[9995] bg-amber-500 border-amber-300 text-slate-900 rounded-xl shadow-2xl px-5 py-3 text-center border-2 pointer-events-none max-w-md"
+      role="status"
+      aria-live="polite"
     >
-      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-2 border-amber-500 shadow-2xl p-6 text-center">
-        <div className="text-4xl mb-2" aria-hidden="true">🌐</div>
-        <h2 className="text-lg font-bold m-0">Internet-off check</h2>
-        <p className="text-sm mt-2 mb-0">
-          {turningOff
-            ? 'Please turn OFF your internet / Wi-Fi now. The lab works offline — this screen stays blocked until the internet is confirmed off.'
-            : 'Please turn your internet / Wi-Fi back ON now to continue the lab.'}
-        </p>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-3 mb-0">
-          This is a routine integrity spot-check (announced at lab start). It clears automatically once the connection change is detected.
-        </p>
+      <div className="text-[11px] font-bold uppercase tracking-wider opacity-80">Internet-off check</div>
+      <div className="text-sm font-semibold mt-0.5">
+        {turningOff
+          ? 'Turn OFF your Wi-Fi now — keep coding locally. This clears automatically once Wi-Fi off is confirmed.'
+          : 'Turn your Wi-Fi back ON now — required before moving to the next lesson. This clears automatically once restored.'}
       </div>
     </div>
   );

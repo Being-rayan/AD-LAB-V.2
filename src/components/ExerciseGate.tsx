@@ -19,6 +19,7 @@ import {
 import { CURRICULUM_LESSONS, getLessonIndexById } from '../lib/curriculum';
 import { evaluateExercise, type TestResult } from '../lib/exercise-tests';
 import { describeVariant } from '../lib/variants';
+import { enterAppFullscreen } from '../lib/fullscreen';
 
 interface Props {
   lessonId: string;
@@ -301,6 +302,7 @@ export function ExerciseGate({ lessonId }: Props) {
             {completed && nextLesson && (
               <a
                 href={nextLesson.path}
+                onClick={() => void enterAppFullscreen()}
                 className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors no-underline"
               >
                 Next Lesson: {nextLesson.title} →
