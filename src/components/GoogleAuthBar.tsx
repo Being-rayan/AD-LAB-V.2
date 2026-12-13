@@ -47,7 +47,6 @@ export function GoogleAuthBar() {
   const [profileRollNo, setProfileRollNo] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const gsiBtnRef = useRef<HTMLDivElement>(null);
   const loginScreenBtnRef = useRef<HTMLDivElement>(null);
   const gsiReadyRef = useRef(false);
 
@@ -93,7 +92,7 @@ export function GoogleAuthBar() {
         // Google One Tap prompt. (Previously this did nothing when a real
         // client ID was configured, so the "Sign in with Google" buttons in
         // ExerciseGate / CalculatorGrader appeared broken.)
-        gsiBtnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        loginScreenBtnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         if (gsiReadyRef.current && window.google?.accounts?.id?.prompt) {
           window.google.accounts.id.prompt();
         }
@@ -114,10 +113,10 @@ export function GoogleAuthBar() {
   }, [clientId, allowDemo]);
 
   useEffect(() => {
-    if (user || !clientId || !gsiBtnRef.current) return;
+    if (user || !clientId) return;
 
     const initGsi = () => {
-      if (!window.google?.accounts?.id || !gsiBtnRef.current) return false;
+      if (!window.google?.accounts?.id) return false;
       window.google.accounts.id.initialize({
         client_id: clientId,
         auto_select: false,
@@ -144,14 +143,6 @@ export function GoogleAuthBar() {
         },
       });
       gsiReadyRef.current = true;
-      gsiBtnRef.current.innerHTML = '';
-      window.google.accounts.id.renderButton(gsiBtnRef.current, {
-        theme: 'outline',
-        size: 'medium',
-        width: 200,
-        text: 'signin_with',
-        shape: 'pill',
-      });
       // Also render the Google button on the first-screen login overlay.
       if (loginScreenBtnRef.current) {
         loginScreenBtnRef.current.innerHTML = '';
@@ -455,38 +446,8 @@ export function GoogleAuthBar() {
         </div>
       </div>
       {error && <span className="text-xs text-red-500">{error}</span>}
-      {clientId ? (
-        <div ref={gsiBtnRef} />
-      ) : allowDemo ? (
-        <button
-          type="button"
-          onClick={() => setDummyStep('email')}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-white text-slate-800 border border-slate-300 shadow-sm hover:bg-slate-50 cursor-pointer"
-        >
-          <svg className="w-4 h-4" viewBox="0 0 24 24">
-            <path
-              fill="#4285F4"
-              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-            />
-          </svg>
-          Sign in with Google
-        </button>
-      ) : (
-        <span className="text-xs text-amber-500 font-medium">Set PUBLIC_GOOGLE_CLIENT_ID or PUBLIC_ALLOW_DUMMY_LOGIN</span>
-      )}
-
+      {/* Signed out: no top-bar sign-in button on lesson pages — the
+          full-screen login overlay above is the only sign-in entry. */}
       {dummyStep !== 'closed' && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="w-full max-w-[400px] rounded-2xl bg-white text-slate-900 shadow-2xl p-8 relative">
