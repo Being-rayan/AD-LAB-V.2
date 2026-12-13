@@ -1,0 +1,92 @@
+# Work Log
+
+This file records project changes and fixes in plain language. New entries go
+at the top.
+
+## 2026-12-13 — Publish the complete project to AD-LAB-V.2
+
+- **Request:** Connect this project to `Being-rayan/AD-LAB-V.2` and include every project-owned file with clear documentation.
+- **Changed:** Brought in the three newer source commits from the original repository, merged the destination's initial commit, added the audit and work log, rewrote the README for this lab, and corrected setup and scoring statements in `AGENTS.md` and `.env.example`. The audit now identifies its original source baseline.
+- **Resolution:** The new repository contains the app source, lessons, starter files, model assets, lockfiles, configs, and project documents. Generated build output, installed dependencies, local environment files, and Git internals remain excluded by `.gitignore`.
+- **Checks:** `npm run build` passed with 0 Astro errors, 0 warnings, and 23 starter-file hints. All 19 lesson pages built, the Vercel runtime was corrected to Node 24, and no solution file was found in the static output.
+- **Open issues:** The findings in `AUDIT_REPORT.md` are documented for later fixes. This publication did not claim to resolve them.
+
+## 2026-12-13 — Security and functionality audit, without fixes
+
+- **Request:** Check security, buttons, and functionality; list issues in easy
+  language before changing application code. KIIT-only login is required.
+- **Found:** Recorded 30 findings and their examples in `AUDIT_REPORT.md`,
+  including the missing KIIT domain check, unsafe exercise execution, weak
+  report integrity, lost drafts, and submission recovery failures. Each entry
+  explains the evidence and whether it used a mock or a real local flow.
+- **Changed:** Documentation only. No application code, dependency versions,
+  production accounts, or instructor submissions were changed.
+- **Checks:** Build passed; all 19 lesson URLs returned 200; all 18 starter
+  exercises failed and all 18 valid test answers passed. Four wrong answers
+  also passed. Ran real local calculator grading, generated synthetic PDFs,
+  exercised browser controls and failure states, and ran `npm audit`.
+- **Limitations:** Real Google login, real face/phone accuracy, production
+  hosting, and instructor Drive need their actual configuration to verify.
+  Security workbench startup timed out; the detailed report records this.
+- **Status:** Findings are open. No fixes were made, as requested.
+
+## 2026-12-13 — Full project review before new work
+
+- **Request:** Review the whole project so later changes have a clear starting point.
+- **Scope:** Checked all 121 tracked files: 117 text files and four binary face
+  model files. Reviewed the app code, lesson content and starter files,
+  configuration, scripts, assets, and documentation. The main flow is login
+  → lessons and local progress → browser exercise checks → server project
+  grading → PDF report and optional instructor Drive archive.
+- **Found — outdated instructions:** `README.md` still says demo login only
+  works in development and describes an email-only entry step. The current
+  app also supports `PUBLIC_ALLOW_DUMMY_LOGIN` in deployments and asks for
+  a name and roll number. The README should be updated before relying on it
+  for setup instructions.
+- **Found — possible submission mix-up:** `drive-upload.ts` names a PDF using
+  only the roll number when present. If two accounts have the same roll
+  number, the second account is treated as already submitted.
+- **Found — possible lost student download:** `generate-report.ts` archives
+  the PDF before returning it and blocks another request when the archive
+  exists. `CalculatorGrader.tsx` clears local work immediately after asking
+  the browser to download. If that download fails or is blocked, the student
+  cannot retry through the normal flow.
+- **Found — simultaneous request gap:** The Drive duplicate check and upload
+  are separate operations. Two report requests at the same time can both
+  pass the check and upload duplicate files.
+- **Found — cleanup gap:** `playwright-grader.ts` starts a local HTTP server
+  before launching Chromium. If Chromium fails to launch, its cleanup block
+  is never entered and the server stays open for that process.
+- **Found — grading rule gap:** The UI offers the PDF only for a 5/5 result
+  or a skipped project, but `generate-report.ts` accepts any valid signed
+  grade token. A direct API request can submit a lower score.
+- **Changed:** No application code was changed during this review. These
+  findings are recorded for future fixes.
+- **Checks:** `npm ci` succeeded on the second try after a temporary network
+  reset. `npm run build` passed: Astro reported 0 errors, 0 warnings and 23
+  hints from intentionally incomplete lesson starters. All 19 lesson pages
+  built, all 18 exercise IDs match their checks and curriculum entries, no
+  solution artifact was found, and the output runtime is `nodejs24.x`.
+  Both lockfiles parse as JSON. Vite warned that `face-guard.ts` has both a
+  static and dynamic import; this review did not verify camera behavior in
+  a browser.
+
+## 2026-12-13 — Set up ongoing change notes
+
+- **Request:** Keep clear notes about bugs, changes, and fixes so future work
+  is easy to follow.
+- **Changed:** Added a work log rule to `AGENTS.md` and created this file.
+- **Resolution:** Future coding sessions will record what changed and how it
+  was checked, using plain language.
+- **Checks:** Reviewed both files and ran `git diff --check`; no formatting
+  errors were reported. No build or tests were run.
+
+## 2026-12-13 — Project added to workspace
+
+- **Request:** Save the Lab-2 project locally so we can work on it.
+- **Found:** The workspace had no project files before checkout.
+- **Changed:** Connected this folder to the GitHub repository and checked out
+  its `main` branch at commit `9845aa5`.
+- **Resolution:** The project files are now available in this workspace.
+- **Checks:** Git reports a clean working tree and `main` tracks `origin/main`.
+  No build or tests were run.
