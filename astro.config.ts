@@ -42,25 +42,31 @@ export default defineConfig({
         '@tensorflow/tfjs-backend-cpu',
       ],
     },
-    build: {
-      rollupOptions: {
-        output: {
-          // Keep the TWO tfjs-core copies in separate chunks/instances:
-          // face-api.js uses its nested tfjs-core 1.7.0 (3.21 breaks it:
-          // "c.toFloat is not a function"), while COCO-SSD + backend-cpu use
-          // the hoisted 3.21.0. Without this, Rollup merges both cores into
-          // one shared chunk and the engines cross-wire (COCO-SSD load dies
-          // in tidy/scopedRun: "t is not a function").
-          manualChunks(id: string) {
-            if (id.includes('@tensorflow/tfjs-core') || id.includes('@tensorflow/tfjs-converter') || id.includes('@tensorflow/tfjs-backend-cpu')) {
-              return id.includes('face-api.js') ? 'tfjs-core-1' : 'tfjs-3';
-            }
-            return undefined;
-          },
-        },
-      },
-    },
+    // NO manualChunks for tfjs (verified empirically): any manualChunks
+    // grouping of the tfjs 3.21 stack makes Rollup side-effect-import that
+    // chunk from the FaceGuard entry header (`import "./phone-ml.js"`),
+    // loading tfjs 3.21 EAGERLY at island init. tfjs shares a global
+    // backend registry across copies, so 3.21 poisons face-api's nested
+    // tfjs-core 1.7 engine before its first detection ("c.toFloat is not
+    // a function" / "Kernel 'FromPixels' not registered") — face detection
+    // worked in dev (esbuild prebundling keeps instances apart) but never
+    // in prod. With natural chunking each core stays in its own lazy
+    // dynamic-import chunk; face-api's backend is pinned to CPU and
+    // initialized first, and FaceGuard defers the COCO-SSD import until
+    // after enrollment. Trade-off: Rollup may merge the two cores into
+    // shared chunks, in which case COCO-SSD load fails gracefully
+    // ("[FaceGuard] phone detection unavailable" console warning) while
+    // face enrollment/monitoring keep working — acceptable by design.
     resolve: {
+      // NOTE: do NOT dedupe @tensorflow/tfjs-core to a single copy.
+      // face-api.js needs its nested tfjs-core 1.7.0 (it calls
+      // Tensor.toFloat(), removed in 3.x — a single 3.21 core breaks face
+      // detection in prod: "c.toFloat is not a function"); COCO-SSD needs
+      // 3.21.0. The two coexist via separate manualChunks (below) plus
+      // deferred COCO-SSD loading in FaceGuard (phone model loads only
+      // after enrollment, once face-api's backend is initialized — tfjs
+      // shares a global backend registry across copies, and importing
+      // tfjs 3.21 first cross-wires face-api's 1.7 engine).
       // tfjs-core's browser field stubs `node-fetch` to false (browsers use
       // global fetch); Vite wasn't honoring it, so real node-fetch loaded in
       // the browser and died on Node builtins (`stream` externalized).

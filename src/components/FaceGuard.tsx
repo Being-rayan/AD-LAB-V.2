@@ -253,6 +253,16 @@ export function FaceGuard() {
     (sub: string) => {
       countersRef.current = { absent: 0, mismatch: 0, pose: 0, phone: 0 };
       go('monitoring');
+      // Lazy phone-model load (see init): by now enrollment has initialized
+      // face-api's backend, so importing tfjs 3.21 cannot cross-wire it.
+      if (!phoneModelRef.current && fgRef.current) {
+        fgRef.current
+          .loadPhoneModel()
+          .then((m: any) => {
+            phoneModelRef.current = m;
+          })
+          .catch(() => null);
+      }
       if (monitorTimerRef.current) window.clearInterval(monitorTimerRef.current);
       monitorTimerRef.current = window.setInterval(async () => {
         if (busyRef.current || phaseRef.current !== 'monitoring' || document.hidden) return;
@@ -379,7 +389,9 @@ export function FaceGuard() {
           throw new Error('A virtual camera was detected. Please use a real webcam for the lab, or ask your instructor for an override.');
         }
         faceapiRef.current = await fg.loadFaceModels();
-        phoneModelRef.current = await fg.loadPhoneModel().catch(() => null);
+        // Phone model loads lazily in enterMonitoring (after enrollment):
+        // importing tfjs 3.21 before face-api's 1.7 backend is initialized
+        // cross-wires the engines and breaks face detection in prod.
 
         const video = await waitForVideo();
         if (!video) throw new Error('Camera video is not available yet. Please retry.');

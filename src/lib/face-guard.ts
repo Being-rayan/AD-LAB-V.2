@@ -62,6 +62,20 @@ export function loadFaceModels(): Promise<FaceApiModule> {
         faceapi.nets.faceLandmark68Net.loadFromUri(FACE_MODEL_URL),
         faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_URL),
       ]);
+      // Pin the CPU backend: tfjs 1.7's WebGL kernels are fragile on
+      // modern/WebGL2-only environments ("Kernel 'FromPixels' not
+      // registered"), and CPU inference at 320px is fast enough for
+      // enrollment + 1s monitoring ticks. Initialize face-api's (tfjs 1.7) backend NOW, before COCO-SSD's
+      // tfjs 3.21 is imported anywhere: tfjs shares a global backend
+      // registry across copies, and early initialization pins face-api to
+      // its own backend instance (importing 3.21 first cross-wires the
+      // engines and detection dies with "c.toFloat is not a function").
+      try {
+        await faceapi.tf.setBackend('cpu');
+        await faceapi.tf.ready();
+      } catch {
+        // Detection itself logs the real error (see detectProminentFace).
+      }
       return faceapi;
     })();
   }
@@ -78,7 +92,30 @@ function dist(a: { x: number; y: number }, b: { x: number; y: number }): number 
 }
 
 /** Detect all faces and return only the most prominent (largest) one. */
+let detectErrorLogged = false;
+
+/**
+ * Detect the prominent face, returning null on any failure. Errors are
+ * logged ONCE (console) instead of being silently swallowed by callers'
+ * `.catch(() => null)` — a tfjs/backend failure in production otherwise
+ * looks exactly like "no face in frame" and loops forever with no clue.
+ */
 export async function detectProminentFace(
+  video: HTMLVideoElement,
+  faceapi: FaceApiModule
+): Promise<ProminentFace | null> {
+  try {
+    return await detectProminentFaceInner(video, faceapi);
+  } catch (err) {
+    if (!detectErrorLogged) {
+      detectErrorLogged = true;
+      console.error('[FaceGuard] face detection failed (further detection errors suppressed):', err);
+    }
+    return null;
+  }
+}
+
+async function detectProminentFaceInner(
   video: HTMLVideoElement,
   faceapi: FaceApiModule
 ): Promise<ProminentFace | null> {

@@ -13,7 +13,7 @@
   "dependencies": {
     "@astrojs/vercel": "^7.8.2",
     "@sparticuz/chromium": "^131.0.1",
-    "@tensorflow-models/coco-ssd": "^2.2.2",
+    "@tensorflow-models/coco-ssd": "2.2.2",
     "@tensorflow/tfjs-backend-cpu": "3.21.0",
     "@tensorflow/tfjs-converter": "^3.21.0",
     "@tensorflow/tfjs-core": "^3.21.0",
