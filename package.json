@@ -32,7 +32,7 @@
     "@tutorialkit/astro": "1.6.0",
     "@tutorialkit/theme": "1.6.0",
     "@tutorialkit/types": "1.6.0",
-    "@types/node": "^20.14.6",
+    "@types/node": "^24.0.0",
     "@types/pdfkit": "^0.17.7",
     "@types/react": "^18.3.3",
     "astro": "^4.15.0",
@@ -40,6 +40,8 @@
     "typescript": "^5.4.5"
   },
   "engines": {
-    "node": ">=20"
-  }
+    "node": "24.x",
+    "npm": ">=11"
+  },
+  "packageManager": "npm@11.21.3"
 }

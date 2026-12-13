@@ -24,6 +24,8 @@ This README includes everything you need to start writing your tutorial content 
 
 ## Getting Started
 
+**Prerequisite:** Node.js **24.x** with npm 11+ (see `.nvmrc` / `engines` in `package.json`; Node 18 is no longer supported, including on Vercel). With nvm: `nvm install 24 && nvm use 24`.
+
 Make sure you have all dependencies installed and started the dev server:
 
 ```bash
