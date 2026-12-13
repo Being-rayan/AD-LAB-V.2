@@ -72,6 +72,8 @@ export function FaceGuard() {
 
   const go = useCallback((p: Phase) => {
     phaseRef.current = p;
+    // Shared with InternetOffCheck so spot checks never start mid-challenge.
+    (window as unknown as { __tkFaceGuardPhase?: Phase }).__tkFaceGuardPhase = p;
     setPhase(p);
   }, []);
 
@@ -260,6 +262,8 @@ export function FaceGuard() {
         busyRef.current = true;
         try {
           const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+          // Shared with InternetOffCheck (face-presence sampling). Local-only.
+          (window as unknown as { __tkFacePresent?: boolean }).__tkFacePresent = !!face;
           const c = countersRef.current;
           if (!face) {
             c.absent += 1;

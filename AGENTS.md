@@ -4,14 +4,14 @@ This file is the operating manual for this codebase. It is written so a human
 or an AI agent can (a) understand the core architecture quickly, and
 (b) reuse this app as a template to build **new** interactive tutorial/lab
 web applications (different subject, different lessons, different projects)
-by following the checklists in §10–§11.
+by following the checklists in LESSONS.md.
 
 **How to use this file**
 
 1. Read §1–§9 to understand what exists and why.
-2. To add teaching content, follow **§10 (Adding a Lesson)**.
-3. To add a graded lab/project exercise, follow **§11 (Adding a Lab Exercise)**.
-4. Before finishing any change, run the verification checklist in §13.
+2. To add teaching content, follow **LESSONS.md (Adding a Lesson)**.
+3. To add a graded lab/project exercise, follow **LESSONS.md (Adding a Lab Exercise / Project)**.
+4. Before finishing any change, run the verification checklist in §14.
 
 ---
 
@@ -48,6 +48,7 @@ src/
     GoogleAuthBar.tsx      Login screen, top-bar auth UI, dummy login, Exit button
     AntiCheatGuard.tsx     Blocks Esc/copy/paste/right-click/PrintScreen/F12/F2/DevTools shortcuts while logged in; detects DevTools open (warn-only in UI; blocked attempts are NOT logged to the PDF)
     FaceGuard.tsx          Client-side face enrollment/monitoring, screen-guard overlay + re-verification, instructor override UI
+    InternetOffCheck.tsx   Blocking internet-off spot checks during offline-capable lessons (ping-confirmed, speed-change flag; §6)
     ExerciseGate.tsx       Per-lesson exercise evaluation UI + draft autosave/restore + skip (−0.2)
     CalculatorGrader.tsx   Project grader UI + PDF download (+ face evidence) + clear-on-submit
     CustomTopBar.astro     Top bar shell (hosts GoogleAuthBar)
@@ -60,6 +61,7 @@ src/
     server-crypto.ts       HMAC sign/verify for session tokens, grade tokens, PDF hashes
     fullscreen.ts          Fullscreen helpers + intentional-exit flag
     chromium-launch.ts     Headless Chromium launcher (local Playwright / Vercel Sparticuz)
+    drive-upload.ts        Instructor Drive submission archive + duplicate check (server-only; §7)
     playwright-grader.ts   Server-side project grading (headless Chromium)
     pdf-report.ts          Watermarked PDF generation (HTML → screenshot → permission-locked PDFKit)
     face-guard.ts          FaceGuard ML helpers (lazy face-api.js + COCO-SSD, prominent face, pose, challenges)
@@ -86,64 +88,7 @@ src/
 
 ## 3. Content system: parts, chapters, lessons
 
-Content lives in `src/content/tutorial/` with a strict three-level hierarchy:
-
-```
-tutorial/
-  meta.md                                  (site meta)
-  1-<part-slug>/
-    meta.md                                type: part
-    1-<chapter-slug>/
-      meta.md                              type: chapter
-      1-<lesson-slug>/
-        content.mdx                        type: lesson (frontmatter, see below)
-        _files/                            STARTER files shown in the editor
-        _solution/                         reference solution — NEVER shipped (see below)
-```
-
-Rules:
-
-- **Directory numeric prefixes define sidebar order** (`1-…`, `2-…`, `3-…`). Renaming/moving a directory changes its URL and sidebar position.
-- **Lesson frontmatter** (`content.mdx`):
-  ```mdx
-  ---
-  type: lesson
-  title: My Lesson Title
-  focus: /main.js        # file opened in the editor first
-  ---
-  import { ExerciseGate } from '../../../../../components/ExerciseGate';
-  ```
-- **ExerciseGate import depth matters.** The relative import must climb from the lesson folder to `src/components/`. Count the levels: a lesson at `tutorial/<part>/<chapter>/<lesson>/content.mdx` needs **five** `../` (`../../../../../components/ExerciseGate`). If you change nesting depth, recount — a wrong depth breaks the build.
-- **`_files/` = starter code.** This is what the student starts from. Keep it incomplete but runnable; put TODOs where the work goes.
-- **`_solution/` = reference answers. NEVER ship them.** TutorialKit would otherwise expose solution files to students (there is no per-user hiding). This template deliberately does **not** create `_solution/` folders for lessons, and the build must contain zero `*solution*` files in `dist/`. If you keep solutions for instructors, store them **outside** `src/content/` (e.g. a private repo/folder) — never inside the tutorial tree.
-- The MDX body teaches first, then ends with the exercise instructions and `<ExerciseGate client:load lessonId="<lesson-id>" />`. The `lessonId` must match `curriculum.ts` and `exercise-tests.ts` exactly.
-
-### Beginner-first, informative lessons (mandatory standard)
-
-**Audience: students with no prior knowledge of the topic.** Assume the reader has never programmed (or never seen HTML/CSS/JavaScript) before. Every lesson must be followable standalone, without outside help, videos, or prior lessons’ jargon. Terse “definition + one snippet + exercise” lessons (the original 24–41-line lessons) are **below standard** — when creating or touching a lesson, bring it up to this standard in the same change.
-
-Required lesson structure, in order:
-
-1. **The big picture (why it matters)** — one short plain-English paragraph: what this topic is, what problem it solves, and an everyday analogy (e.g. a variable is a labelled box; a function is a recipe/machine). Never open with syntax.
-2. **Words to know first** — define *every* new term in plain English on first use (variable, value, expression, boolean, parameter, argument, return, array, index, object, property, DOM, element, selector, event, callback, asynchronous, promise, …). No unexplained jargon or acronyms; if a term is needed later, define it here or at first use.
-3. **Step-by-step worked example(s)** — small, runnable examples *before* abstract rules, each with its expected output shown, walked through line by line (“this line does X, so now Y”). Examples must use different names/values from the exercise — teaching examples are fine, exercise solutions are not (§3 “no solutions” rule still applies in full).
-4. **How to run and check your work** — where the code goes (editor file/preview/terminal), how to run it, how to read `console.log` output, and how the ExerciseGate works (Run & Evaluate, checks list, 3 free attempts then −0.1 per extra attempt, §7).
-5. **Common beginner mistakes** — the 3–5 errors beginners actually hit on this topic (e.g. `=` vs `===`, forgetting `return`, off-by-one, wrong id, script running before the element exists) and how to fix each.
-6. **Quick recap** — a short “you can now …” checklist of what was learned.
-7. **Coding Exercise** — exact requirements (aligned with `_files/` starter and `exercise-tests.ts`), ending with `<ExerciseGate client:load lessonId="<lesson-id>" />`.
-
-Style rules:
-
-- Short sentences, one idea at a time; examples before rules; define before use; build up gradually within the lesson.
-- Wrap all code, tags, and symbols in backticks or fenced blocks (MDX-safe: no raw `<tag>` or `{` in prose).
-- Length: substantially expanded vs. the original terse lessons (typically 100+ lines) — but no padding/fluff; every paragraph must teach something. Project lessons follow the same structure, plus what the finished piece should look/sound like and how each part connects to the next step.
-- Keep frontmatter, ExerciseGate import depth, `lessonId`, and exercise requirements exactly aligned with `curriculum.ts`, `_files/`, and `exercise-tests.ts` when enriching a lesson — enrich the *teaching*, never silently change what is asked.
-
-**Beginner test (apply before finishing):** could a student with zero knowledge of this topic read only this lesson, explain the idea back in their own words, and start the exercise without searching the web? If not, the lesson is not done.
-
-Current curriculum (19 lessons): JavaScript Fundamentals (Variables → Operators → Conditionals → Loops → Functions → Arrow Functions → **Classes** → Arrays → Objects → DOM → **Adding JavaScript to HTML** (script tag → external file, taught right after the DOM lesson) → **Modules (import/export)** → Promises → Async/Await → **Fetch API**), then Calculator App Project (HTML → CSS → JS+Grade+PDF).
-
----
+Lessons live in `src/content/tutorial/` as parts → chapters → lessons (`content.mdx` + `_files/` starter files; directory numeric prefixes define sidebar order). **`_solution/` folders must NEVER ship** — the build must contain zero `*solution*` files. Lesson frontmatter, the ExerciseGate import-depth rule, and the mandatory beginner-first lesson standard are specified in **LESSONS.md**. Lesson order/gating authority is `src/lib/curriculum.ts` (§4).
 
 ## 4. Curriculum, gating, and progress
 
@@ -189,7 +134,7 @@ Two modes, selected by environment (see §9 for variables):
 - **Anti-cheat guard** (`AntiCheatGuard.tsx`, active only while logged in): blocks Esc, Ctrl/Cmd+C, Ctrl/Cmd+V, PrintScreen, right-click, copy/paste/cut events, **F12, F2, Ctrl+Shift+I/J/C (DevTools/inspect), Ctrl+U (view-source), Ctrl+S**, and **detects DevTools being open** (viewport-delta + debugger-timing heuristics, warn-only — two consecutive suspicious checks trigger the blurred warning overlay with a “Continue” button; the click re-enters fullscreen). Honest limits: a web page cannot close the DevTools pane, block the browser menu, or block OS screenshots (Win+Shift+S, phone cameras) — deterrents, not DRM. Strongest DevTools prevention is machine config (instructor-launched Chrome shortcut with `--kiosk --disable-dev-tools`), which is a lab-setup choice, not code.
 - **Exit button** (top bar, signed-in state): confirm dialog → sets the intentional-exit flag (`markIntentionalExit`) → exits fullscreen → signs out. `AntiCheatGuard` consumes that flag so a deliberate Exit does **not** trigger the warning. Progress/drafts are preserved (see §8).
 
-- **Remote-access spot checks (removed):** Wi-Fi-off prompts and CSS monitor-blanking checks were removed by instructor decision — a browser cannot change hardware display brightness, and CSS blanking is equally visible to a remote helper, so they could not reliably detect remote assistance. Do not re-add without a native companion agent.
+- **Internet-off spot checks** (`InternetOffCheck.tsx`): at random intervals during offline-capable lessons (never Fetch/final grading lesson, never tab-hidden or mid-FaceGuard-challenge; schedule persisted in `sessionStorage` per student so navigation can't reset it), a **blocking** prompt requires turning internet/Wi-Fi OFF — confirmed by same-origin ping failure — then a 90s offline window measures trusted-input rate vs the 2-minute baseline (plus face-presence sampling), then a blocking prompt requires internet back ON (ping-confirmed). Local typing ceasing/collapsing while offline → `connectivity-flag` in the PDF (speed-change evidence). Announce the policy (incl. brief screen blocks) at lab start. A web page cannot cut the network itself; the student toggles on prompt and the app verifies by ping.
 
 ### FaceGuard (client-side face monitoring)
 
@@ -208,14 +153,7 @@ Two modes, selected by environment (see §9 for variables):
 
 - UI: `ExerciseGate.tsx`. On “Run & Evaluate” it snapshots the editor files (`tutorialStore.takeSnapshot().files`) and calls `evaluateExercise(lessonId, files)` from `src/lib/exercise-tests.ts`.
 - `evaluateExercise` is a **synchronous** switch on `lessonId`. Each case returns `{ passed, checks: [{ name, ok, message }] }`; `passed` = all checks ok. Passing calls `markLessonCompleted(lessonId)` and clears the lesson draft.
-- **Per-student variants (`src/lib/variants.ts`):** every exercise is seeded deterministically from the student's signed-session `sub` (`evaluateExercise(lessonId, files, user.sub)`; `ExerciseGate` passes it and renders the matching "🎲 Your personal exercise values" banner via `describeVariant`). Same student → same variant forever; different students → different values. Literal lessons (variables, operators, script-tag phrases, modules numbers, promises code word, async magic number/fallback word, fetch fallback word, calculator personal code `CALC-####`, calculator CSS assigned hex color) show the student's exact targets in the banner and the checks expect those exact values; function lessons (conditionals, loops, functions, arrays, objects, DOM clicks, arrow, classes) are checked with private per-student test inputs, so general code passes and hard-coded answers fail. MDX "Coding Exercise" sections for literal lessons point at the blue banner box instead of class-wide numbers — keep them aligned when editing. Variants contain parameters only, never solutions.
-- Checking patterns used in this template:
-  - **Behavioral:** execute student JS with `runJsModule(code, returnExpr)` (strips `import`/`export`, wraps in `new Function`) and assert return values, e.g. `calculate(6, 3, '+') === 9`.
-  - **DOM:** build a fixture element, run the student’s setup function, simulate clicks, assert text content.
-  - **Static source checks:** regex/includes on HTML/CSS/JS (e.g. `<script>` placement, `display: grid`). **Strip comments first** (`codeOnly`) so TODO comments in starter files can’t satisfy checks.
-  - **Async topics (sync evaluator):** don’t await student promises. Assert thenables (`typeof result?.then === 'function'`), `AsyncFunction` constructor name for `async` functions, and source patterns (`new Promise`, `Promise.resolve`, `.then(` count, `\bawait\b` count, `try/catch`). Attach a no-op `.catch(() => {})` to any promise you create in tests to avoid unhandled rejections.
-- Keep checks forgiving about formatting, strict about behavior. Every check needs a student-readable `message` explaining how to fix it.
-
+- **Exercise authoring (tests + variants):** see **LESSONS.md** — per-student variants (parameters only, never solutions), behavioral/DOM/static checking patterns, and async-topic patterns.
 ### Attempts penalty (>3 turns ⇒ −0.1 per extra attempt)
 
 - **Rule:** every coding exercise (lesson, assignment, project) allows **3 free attempts (“turns”)**. Each attempt beyond 3 deducts **0.1 marks**, per exercise, summed over all exercises and deducted from the final project score (**`finalScore = max(0, rawScore − attemptsPenalty − skipPenalty)`**, 1-decimal rounding). Constants: `FREE_ATTEMPTS = 3`, `PENALTY_PER_EXTRA_ATTEMPT = 0.1`, `SKIP_PENALTY = 0.2` in `src/lib/client-auth.ts` (mirrored server-side in `grade-calculator.ts` — keep in sync).
@@ -240,7 +178,7 @@ Two modes, selected by environment (see §9 for variables):
 - The grader returns a **signed grade token** (`signPayload` with a short-lived expiry) containing raw `score`, `penalty`, `finalScore`, `attempts`, criteria and `gradedAt`. The PDF endpoint (`generate-report.ts`) verifies that token — students cannot forge a grade or edit the report contents.
 - PDF (`pdf-report.ts`, HTML → Playwright screenshot → permission-locked PDFKit document, every page watermarked with name/roll/email/final grade):
   - **Page 1 — report:** student name, **roll number**, Google email + subject ID, **FaceGuard enrollment snapshot image** (when captured), **graded timestamp** and **report-issued timestamp** (displayed in IST, Asia/Kolkata; stored ISO/UTC internally so the verification hash is unchanged — evidence/integrity times likewise render in IST), final-grade box (final score, with raw score − total penalty when penalized), Playwright criteria table, **attempts & penalty breakdown table** (per exercise: attempts, excess, penalty; then project score − attempts penalty − skip penalty = final score, with skipped exercise ids listed and a FaceGuard violations/override line when present), completed-lessons badges, verification hash (covers roll number, raw score, attempts penalty, skip penalty + skipped count, final score, face-image hash, violation count, timestamps).
-  - **Appendix pages:** a **file-structure page** (each submitted file with line/byte counts) followed by the **full submitted source code** of every file (line numbers, 50 lines/page, long lines hard-wrapped at 95 chars), then **FaceGuard evidence pages** (enrollment/final/violation/override snapshots with timestamps + reasons, 2 per page, capped), and finally **Integrity Events pages** (always rendered, last in the document): only genuinely suspicious events are recorded and listed in **red** with timestamp + detail and a count summary — different person (`face-mismatch`), cell phone (`phone-detected`), camera change (`camera-change`). Routine re-verifications (face briefly absent, looking away, challenge retries), blocked keys, DevTools/fullscreen warnings, override use, and passed/inconclusive connectivity checks are **not** logged (enforced in `client-auth.ts` `CheatEventType`, all `recordCheatEvent` call sites, and the `generate-report.ts` allowlist). The page-1 heading and PDF metadata title come from `LAB_REPORT_TITLE` in `src/lib/lab-config.ts` — **for a new lab, change that one string**. The enrollment face image on page 1 carries a white caption strip (dark small text) with the student name, final score, and the same verification hash printed at the foot of page 1. `CalculatorGrader` sends the editor snapshot (`{path, content}` for .html/.css/.js) plus `faceImage`/`evidenceSnapshots`/`cheatEvents` with the PDF request; `generate-report.ts` sanitizes sources (≤20 files, ≤100k chars each), images (JPEG data URLs only, ≤400k chars each, ≤8 snapshots), and cheat events (known types only, ≤300 events, ≤240-char details) before rendering.
+  - **Appendix pages:** a **file-structure page** (each submitted file with line/byte counts) followed by the **full submitted source code** of every file (line numbers, 50 lines/page, long lines hard-wrapped at 95 chars), then **FaceGuard evidence pages** (enrollment/final/violation/override snapshots with timestamps + reasons, 2 per page, capped), and finally **Integrity Events pages** (always rendered, last in the document): only genuinely suspicious events are recorded and listed in **red** with timestamp + detail and a count summary — different person (`face-mismatch`), cell phone (`phone-detected`), camera change (`camera-change`), internet-off speed collapse (`connectivity-flag`). Routine re-verifications (face briefly absent, looking away, challenge retries), blocked keys, DevTools/fullscreen warnings, override use, and passed/inconclusive connectivity checks are **not** logged (enforced in `client-auth.ts` `CheatEventType`, all `recordCheatEvent` call sites, and the `generate-report.ts` allowlist). The page-1 heading and PDF metadata title come from `LAB_REPORT_TITLE` in `src/lib/lab-config.ts` — **for a new lab, change that one string**. The enrollment face image on page 1 carries a white caption strip (dark small text) with the student name, final score, and the same verification hash printed at the foot of page 1. `CalculatorGrader` sends the editor snapshot (`{path, content}` for .html/.css/.js) plus `faceImage`/`evidenceSnapshots`/`cheatEvents` with the PDF request; `generate-report.ts` sanitizes sources (≤20 files, ≤100k chars each), images (JPEG data URLs only, ≤400k chars each, ≤8 snapshots), and cheat events (known types only, ≤300 events, ≤240-char details) before rendering.
   - Downloading it is the submission event (see §8).
 
 ---
@@ -260,7 +198,7 @@ All student state is **local to the browser** (`localStorage`), keyed by the use
 | `tk_face_image_v1_<sub>` | FaceGuard enrollment snapshot (JPEG data URL, printed in PDF) |
 | `tk_face_snaps_v1_<sub>` | FaceGuard evidence snapshots + violation/override log (JSON, capped at 8) |
 | `tk_face_override_v1_<sub>` | FaceGuard instructor-override bypass `{token, exp}` (server-issued) |
-| `tk_cheat_events_v1_<sub>` | Integrity ("possible cheat") event log: `{at, type, detail}` records for **suspicious events only** (`face-mismatch`, `phone-detected`, `camera-change`; throttled 30s per type+detail, capped 300); sent with the PDF request and printed in red at the end of the PDF (§7). Routine re-verifications are not logged |
+| `tk_cheat_events_v1_<sub>` | Integrity ("possible cheat") event log: `{at, type, detail}` records for **suspicious events only** (`face-mismatch`, `phone-detected`, `camera-change`, `connectivity-flag`; throttled 30s per type+detail, capped 300); sent with the PDF request and printed in red at the end of the PDF (§7). Routine re-verifications are not logged |
 
 - **Drafts:** `ExerciseGate` autosaves the snapshot every 4s, on `pagehide`, and on unmount; on lesson load it restores the draft once `tutorialStore.lessonFullyLoaded` fires, via `tutorialStore.updateFile(path, content)` per file. Drafts clear when the exercise passes (or is skipped).
 - **No expiry until submission:** progress, drafts, attempt counts, skips, and all FaceGuard data carry **no TTL** — they persist on this device indefinitely until the final PDF submission wipes them. The 24h session-token expiry only forces a re-login; logging back in with the same account restores everything keyed by that `sub`. Never add expiry timestamps to these keys.
@@ -292,6 +230,7 @@ All student state is **local to the browser** (`localStorage`), keyed by the use
 | `AUTH_SECRET` | **Required in production** | HMAC secret for sessions/grade tokens/PDF hashes; generate with `openssl rand -hex 32`. The app fails closed without it. |
 | `PUBLIC_FACE_GUARD` | Optional | `false` disables FaceGuard enrollment/monitoring (client bundle). Default enabled. Requires HTTPS/localhost for camera. |
 | `INSTRUCTOR_OVERRIDE_PIN` | For FaceGuard override | **Server-only** PIN for `POST /api/auth/override`. Never `PUBLIC_*` (it would ship to students). Set a strong PIN in production. |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` / `DRIVE_ROOT_FOLDER_ID` | For Drive submission archive | **Server-only** service account (shared editor on the instructor folder) + folder ID. Upload-before-download + duplicate blocking. Unset = disabled (dev/demo). |
 
 `PUBLIC_*` variables are exposed to the client bundle at **build time** — changing them requires a rebuild/redeploy.
 
@@ -299,45 +238,11 @@ All student state is **local to the browser** (`localStorage`), keyed by the use
 
 ## 10. Instructions: Adding a Lesson
 
-Use this for a new teaching unit with an in-browser exercise. Worked examples in this repo: `arrow-functions`, `promises`, `async-await`, `objects`.
-
-1. **Create the content directory** under the right part/chapter, with the next numeric prefix:
-   `src/content/tutorial/<part>/<chapter>/<n>-<lesson-slug>/`
-   - New chapter? Add its `meta.md` (`type: chapter`, `title`) and renumber sibling chapter prefixes if inserting in the middle.
-   - New part? Add `<part>/meta.md` (`type: part`, `title`) at the `tutorial/` root level.
-2. **Write `content.mdx`:**
-   - Frontmatter: `type: lesson`, `title`, `focus: /<main-file>`.
-   - Import ExerciseGate with the correct relative depth (five `../` for part/chapter/lesson nesting): `import { ExerciseGate } from '../../../../../components/ExerciseGate';`
-   - Teach to the **beginner-first standard in §3** (mandatory): big picture with analogy → words defined in plain English → step-by-step worked examples with expected output → how to run/check → common beginner mistakes → quick recap → “Coding Exercise” section listing exactly what to implement, ending with `<ExerciseGate client:load lessonId="<lesson-id>" />`. Assume zero prior knowledge; a terse definition-plus-snippet lesson is not acceptable.
-3. **Write starter files in `_files/`** (e.g. `_files/main.js`): runnable skeleton with TODO comments and stub functions. The starter must fail the checks gracefully (no syntax errors). Do **not** put a completed solution here — and do not create `_solution/` in the tutorial tree (§3).
-4. **Add the lesson to `src/lib/curriculum.ts`:** insert `{ id, path, title, part }` at the correct position in `CURRICULUM_LESSONS` and **renumber every title** to match the new order. `id` = the slug used by ExerciseGate/tests; `path` = the URL from the directory structure.
-5. **Add tests in `src/lib/exercise-tests.ts`:** add `case '<lesson-id>': { … }` before `default`. Prefer behavioral checks via `runJsModule`; add source-pattern checks (on comment-stripped code) only for syntax the lesson is teaching (e.g. arrow `=>` count, `await` count). For async topics use the thenable/`AsyncFunction` patterns from §7.
-6. **Verify:** `npm run build` passes; the new page returns HTTP 200; the sidebar shows it in the right position; completing the previous lesson unlocks it; the starter code fails checks with helpful messages and a correct implementation passes (test by temporarily pasting a solution into the editor locally — never commit it into `_files/`).
-
----
+Moved to **LESSONS.md** ("Adding a lesson" checklist). Keep `lessonId` aligned across `content.mdx`, `curriculum.ts`, and `exercise-tests.ts`; beginner-first standard is mandatory there.
 
 ## 11. Instructions: Adding a Lab Exercise / Project
 
-Use this for a multi-step graded project (like the Calculator) with server-side grading and a PDF report. A lab exercise is usually a sequence of lessons (§10) whose final lesson hosts the grader.
-
-1. **Structure the project as lessons** under a new part (e.g. `2-<project-slug>/1-guided-<project>/…`), each lesson teaching/building one layer (HTML → CSS → JS logic), each with its own ExerciseGate where useful. The final lesson gets the grader UI.
-2. **Build the grader UI component** (model: `CalculatorGrader.tsx`):
-   - Sync auth state (`getAuthState`, `tk-auth-changed` listener); show a sign-in prompt when logged out (dispatch `tk-open-google-login`).
-   - On “Grade”: `recordAttempt(user.sub, '<project-lesson-id>')` (one turn), snapshot editor files, send files **plus the attempts map** (`getAllAttempts`) **and skipped list** (`getSkippedLessonIds`) with `Authorization: Bearer <sessionToken>`; render criteria, raw score, penalties and final score.
-   - On “Download PDF”: `POST` the returned `gradeToken` **plus the source snapshot** (`files: [{path, content}]` for .html/.css/.js) **plus FaceGuard data** (`faceImage`, `evidenceSnapshots`; capture a `final` snapshot first via `captureFaceSnapshot()`) to the report endpoint, download the blob, then call `clearAllLocalState(user.sub)` and show the submitted banner (submission = state wipe, §8).
-3. **Write the server grader** (model: `playwright-grader.ts` + `grade-calculator.ts`):
-   - Verify the session token first (`verifyPayload`); reject with 401 otherwise.
-   - Load student files into headless Chromium (Playwright), run assertions per criterion, return `{ score, maxScore, criteria[], pageErrors }`.
-   - Apply the penalties (§7): sanitize the client-sent attempts map (`penalty = Σ max(0, attempts−3) × 0.1`) and skipped list (known ids only, `calculator-js` excluded; `skipPenalty = 0.2 × count`); `finalScore = max(0, score − penalty − skipPenalty)` (integer-tenths math, keep client/server constants in sync).
-   - Sign the result: `gradeToken = signPayload({ sub, email, score, maxScore, criteria, penalty, skipPenalty, skipped, totalPenalty, finalScore, attempts, gradedAt, exp })` with a short expiry. Never accept a client-sent score.
-4. **Wire the PDF report** (model: `pdf-report.ts` + `generate-report.ts`):
-   - Verify session **and** grade token; never trust client-sent scores/names (identity + roll number come from the verified session payload).
-   - Render the PDF (HTML → screenshot → permission-locked PDFKit): page 1 with student name/roll number/email, enrollment face snapshot, graded + issued timestamps, criteria table, attempts/skip-penalty breakdown and verification hash; appendix pages with the file structure, the full submitted source code, and FaceGuard evidence snapshots. Every page watermarked with the student identity.
-   - Return it as a downloadable blob with a sanitized filename.
-5. **Register lessons** in `curriculum.ts` (§10 step 4) — the final project lesson’s completion should require a passing grade where appropriate (e.g. `markLessonCompleted` only on full score, as `CalculatorGrader` does).
-6. **Verify end-to-end:** sign in (dummy login is fine), grade with intentionally broken code (score < max, helpful details), fix to full marks, download PDF (watermark + correct identity), confirm local state is cleared and the login screen returns. If FaceGuard is touched: enrollment + random challenge work with a real/fake camera, violation overlay requires re-verification, override PIN accepts/rejects correctly, and the PDF shows the face image + evidence pages.
-
----
+Moved to **LESSONS.md** ("Adding a lab exercise / project"). Model: `CalculatorGrader.tsx` + `playwright-grader.ts` + `grade-calculator.ts`; attempts/skip penalties come from `SCORING` in `src/lib/lab-config.ts`; the graded PDF is archived to the instructor Drive before download (§7).
 
 ## 12. Conventions and do-not-break rules
 
@@ -358,7 +263,19 @@ Use this for a multi-step graded project (like the Calculator) with server-side 
 
 ---
 
-## 13. Build, deploy, and verification checklist
+## 13. Reusing this template for a new application
+
+The **engine** is reusable as-is; the **content pack** and **project module** change per application. (TutorialKit requires content under `src/content/tutorial/`, so separation is by file set, not by moving folders.)
+
+**Engine (copy unchanged):** auth (`GoogleAuthBar`, `/api/auth/*`, `server-crypto`, `client-auth`), lab shell (`ExerciseGate`, `AntiCheatGuard`, `FaceGuard` + `face-guard`/`face-capture`, `InternetOffCheck`, fullscreen, CustomTopBar/HeadTags), infrastructure (`curriculum.ts` mechanism, `pdf-report`, `chromium-launch`, `drive-upload`, `lab-config`, `variants` mechanism), build/deploy config (`astro.config.ts`, `vercel.json`, env vars).
+
+**Content pack (replace):** everything under `src/content/tutorial/` (parts/chapters/lessons + `_files`), entries in `src/lib/curriculum.ts` (renumber titles on any insert/move), exercise cases in `src/lib/exercise-tests.ts`, variant definitions in `src/lib/variants.ts`, `LAB_REPORT_TITLE` + `SCORING` in `src/lib/lab-config.ts`. Authoring rules: **LESSONS.md**.
+
+**Project module (replace per graded project):** final-lesson grader UI (model: `CalculatorGrader.tsx`), server grader (model: `playwright-grader.ts` + `grade-calculator.ts`), project lessons inside the content pack. Keep the pattern: client snapshots editor files + attempts/skips → server grades in Chromium → signed grade token → PDF archived to instructor Drive → download.
+
+**New-app checklist:** 1) copy the engine; 2) write the new content pack with `lessonId`s aligned across MDX/curriculum/tests; 3) set `lab-config` title/scoring; 4) set env (`AUTH_SECRET` required; Google Client ID for real login or dummy flag; `INSTRUCTOR_OVERRIDE_PIN`; Drive service-account vars if archiving); 5) `npm run build` + zero-`*solution*` check (§14); 6) smoke-test login → exercise → grade → PDF/Drive end-to-end.
+
+## 14. Build, deploy, and verification checklist
 
 ```bash
 npm run dev        # local dev (http://localhost:4321)
@@ -372,7 +289,7 @@ Before declaring any change done:
 - [ ] `ls dist/client | grep -i solution` is empty.
 - [ ] Dummy login works end-to-end when enabled: email + name + roll number → confirmation (shows roll no) → signed in with `rollNo` in the session, fullscreen requested, progress/draft survive Exit + re-login. Real-Google flow: profile step appears until a roll number is saved.
 - [ ] FaceGuard (when enabled): enrollment blocks the lab until the prominent face passes the typed-code challenge; monitoring triggers the screen-guard on sustained no-face/mismatch/off-pose/phone and only dismisses after re-verification (typed code + two clean checks); wrong override PIN rejected, correct PIN bypasses and is noted in the PDF; `PUBLIC_FACE_GUARD=false` fully disables it. (Camera flows need a manual/fake-camera check — headless CI cannot verify them. Phone-model load + `detect()` were verified headlessly with Playwright's fake camera; note the fake device label is rejected as virtual by design, so headless tests must present a benign track label.)
-- [ ] Integrity events: only genuinely suspicious events (different person, phone, camera change) appear as red Integrity Events at the end of the PDF — routine re-verifications, blocked keys, and DevTools/fullscreen warnings are NOT logged; `LAB_REPORT_TITLE` change reflects in PDF page-1 heading + metadata; PDF timestamps display in IST (Asia/Kolkata); face caption strip (small text) shows name + final score + same verification hash.
+- [ ] Integrity events: only genuinely suspicious events (different person, phone, camera change, internet-off speed collapse) appear as red Integrity Events at the end of the PDF — routine re-verifications, blocked keys, and DevTools/fullscreen warnings are NOT logged; `LAB_REPORT_TITLE` change reflects in PDF page-1 heading + metadata; PDF timestamps display in IST (Asia/Kolkata); face caption strip (small text) shows name + final score + same verification hash.
 - [ ] ExerciseGate: starter fails with clear messages; a correct solution passes and unlocks the next lesson; attempts counter increments per evaluation and the excess-attempts banner appears after the 3rd attempt; **skip shows the −0.2 warning dialog, then closes the exercise, unlocks the next lesson, and persists the “Skipped (−0.2)” banner on revisit**.
 - [ ] Lesson quality (new/edited lessons): passes the §3 beginner test — a zero-knowledge student can follow it standalone (big picture, defined terms, worked example with output, run/check guidance, common mistakes, recap) and start the exercise without outside help; no exercise solutions included.
 - [ ] Project flow (if touched): grading applies attempts + skip penalties (final = raw − attempts − skip), PDF download shows name/roll number/face snapshot/timestamps/criteria/attempts+skip breakdown + file-structure, source-code, and FaceGuard-evidence appendix pages with watermark, and clear-on-submit wipes session/progress/drafts/attempts/skips/face data.

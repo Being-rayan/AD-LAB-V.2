@@ -2,6 +2,8 @@ import type { APIRoute } from 'astro';
 import { gradeCalculatorWithPlaywright } from '../../lib/playwright-grader';
 import { getCalculatorProjectVariant } from '../../lib/variants';
 import { CURRICULUM_LESSONS } from '../../lib/curriculum';
+import { PROJECT_LESSON_ID, SCORING } from '../../lib/lab-config';
+import { checkSubmitted } from '../../lib/drive-upload';
 import { signPayload, verifySignedPayload, type AuthUser, type SignedGradePayload } from '../../lib/server-crypto';
 
 export const prerender = false;
@@ -19,6 +21,16 @@ export const POST: APIRoute = async ({ request }) => {
       });
     }
 
+    // Duplicate-submission guard (instructor Drive): once this student's
+    // report exists there, grading is closed — even from another device.
+    // No-op when Drive is unconfigured (dev/demo).
+    if ((await checkSubmitted(user)) === 'exists') {
+      return new Response(
+        JSON.stringify({ error: 'You have already submitted this lab — your report already exists with the instructor. Further attempts are not allowed.' }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
     const body = await request.json();
     const html = String(body?.html || '');
     const css = String(body?.css || '');
@@ -26,8 +38,9 @@ export const POST: APIRoute = async ({ request }) => {
 
     // Attempt counts ("turns") per lesson, tracked client-side. Sanitize:
     // keep only string keys with positive integer counts (cap each at 999).
-    // Penalty rule: 3 free attempts per exercise; 0.1 deducted per extra
-    // attempt, summed over all exercises. Counts are client-reported (see
+    // Penalty rule (lab-config SCORING): lessonFreeAttempts free per lesson,
+    // projectFreeAttempts for the project; penaltyPerExtraAttemptTenths per
+    // extra attempt, summed. Counts are client-reported (see
     // AGENTS.md §7 limitation) — the raw project score stays server-trusted.
     const attempts: Record<string, number> = {};
     if (body?.attempts && typeof body.attempts === 'object') {
@@ -38,8 +51,11 @@ export const POST: APIRoute = async ({ request }) => {
         }
       }
     }
-    const penaltyTenths = Object.values(attempts).reduce(
-      (sum, n) => sum + Math.max(0, n - 3),
+    const penaltyTenths = Object.entries(attempts).reduce(
+      (sum, [id, n]) =>
+        sum +
+        Math.max(0, n - (id === PROJECT_LESSON_ID ? SCORING.projectFreeAttempts : SCORING.lessonFreeAttempts)) *
+          SCORING.penaltyPerExtraAttemptTenths,
       0
     );
     const penalty = penaltyTenths / 10;
@@ -57,10 +73,10 @@ export const POST: APIRoute = async ({ request }) => {
         }
       }
     }
-    const projectSkipped = skipped.includes('calculator-js');
-    const lessonSkipCount = skipped.filter((id) => id !== 'calculator-js').length;
-    // 0.2 = 2 tenths per lesson skip; project skip = 2 marks = 20 tenths.
-    const skipPenaltyTenths = lessonSkipCount * 2 + (projectSkipped ? 20 : 0);
+    const projectSkipped = skipped.includes(PROJECT_LESSON_ID);
+    const lessonSkipCount = skipped.filter((id) => id !== PROJECT_LESSON_ID).length;
+    const skipPenaltyTenths =
+      lessonSkipCount * SCORING.lessonSkipPenaltyTenths + (projectSkipped ? SCORING.projectSkipPenaltyTenths : 0);
     const skipPenalty = skipPenaltyTenths / 10;
     const totalPenalty = (penaltyTenths + skipPenaltyTenths) / 10;
 
@@ -85,7 +101,7 @@ export const POST: APIRoute = async ({ request }) => {
               passed: false,
               points: 0,
               maxPoints: 5,
-              details: 'Student chose to skip the final project (−2 marks). No Playwright grading was run.',
+              details: `Student chose to skip the final project (−${SCORING.projectSkipPenaltyTenths / 10} marks). No Playwright grading was run.`,
             },
           ],
           pageErrors: [] as string[],

@@ -4,6 +4,8 @@ import {
   addFaceSnapshot,
   clearAllLocalState,
   FREE_ATTEMPTS,
+  PENALTY_PER_EXTRA_ATTEMPT,
+  PROJECT_FREE_ATTEMPTS,
   getAllAttempts,
   getAttemptCount,
   getAuthState,
@@ -60,6 +62,7 @@ export function CalculatorGrader() {
   const [report, setReport] = useState<GradeReport | null>(null);
   const [gradeToken, setGradeToken] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [alreadySubmitted, setAlreadySubmitted] = useState(false);
   const [calcAttempts, setCalcAttempts] = useState(0);
   const [projectSkipped, setProjectSkipped] = useState(false);
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
@@ -85,7 +88,7 @@ export function CalculatorGrader() {
     setError('');
     try {
       // Each Grade submission counts as one turn for this exercise; more
-      // than FREE_ATTEMPTS (3) turns deducts 0.1 per extra turn (all lessons
+      // than the project allowance in lab-config SCORING deducts per extra turn (all lessons
       // summed) from the final score. The server applies the penalty.
       setCalcAttempts(recordAttempt(user.sub, 'calculator-js'));
       const attempts = getAllAttempts(user.sub);
@@ -106,6 +109,7 @@ export function CalculatorGrader() {
       });
 
       const data = await res.json();
+      if (res.status === 409) setAlreadySubmitted(true);
       if (!res.ok) throw new Error(data.error || 'Playwright grading failed');
 
       setReport(data.report);
@@ -151,6 +155,7 @@ export function CalculatorGrader() {
         body: JSON.stringify({ html, css, js, attempts, skipped }),
       });
       const data = await res.json();
+      if (res.status === 409) setAlreadySubmitted(true);
       if (!res.ok) throw new Error(data.error || 'Could not record project skip');
       setReport(data.report);
       setGradeToken(data.gradeToken);
@@ -207,6 +212,7 @@ export function CalculatorGrader() {
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
+        if (res.status === 409) setAlreadySubmitted(true);
         throw new Error(data.error || 'Failed to generate PDF report');
       }
 
@@ -233,13 +239,20 @@ export function CalculatorGrader() {
 
   return (
     <div className="my-6 rounded-xl border border-blue-500/40 bg-slate-50 dark:bg-slate-900/80 p-5 shadow-md">
+      {alreadySubmitted && (
+        <div className="rounded-lg border-2 border-red-500 bg-red-500/10 text-red-700 dark:text-red-300 p-3 text-xs font-bold mb-3">
+          ⛔ You have already submitted this lab — your report already exists with the instructor.
+          Further attempts are not allowed.
+        </div>
+      )}
       <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 m-0">
         Playwright Automated Grader &amp; PDF Report
       </h3>
       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">
         Evaluates your live Calculator app in headless Chromium (out of 5) and generates a non-editable, Google-watermarked PDF project report.
-        Each exercise allows {FREE_ATTEMPTS} free attempts — every extra attempt (in any lesson)
-        deducts 0.1 marks from your final score. Skipping a lesson exercise deducts{' '}
+        Lesson exercises allow {FREE_ATTEMPTS} free attempts and this project allows{' '}
+        {PROJECT_FREE_ATTEMPTS} free attempts — every extra attempt deducts{' '}
+        {PENALTY_PER_EXTRA_ATTEMPT.toFixed(1)} marks from your final score. Skipping a lesson exercise deducts{' '}
         {SKIP_PENALTY.toFixed(1)} marks each; skipping this final project deducts{' '}
         {PROJECT_SKIP_PENALTY.toFixed(1)} marks. Penalties are always deducted from your final
         score (floored at 0), even if you complete the project with full marks. The PDF report
@@ -319,9 +332,9 @@ export function CalculatorGrader() {
             )}
             <span className="text-xs text-slate-500 dark:text-slate-400">
               Grading attempts used: <strong>{calcAttempts}</strong>
-              {calcAttempts > FREE_ATTEMPTS && (
+              {calcAttempts > PROJECT_FREE_ATTEMPTS && (
                 <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                  {' '}({calcAttempts - FREE_ATTEMPTS} excess × 0.1 deducted)
+                  {' '}({calcAttempts - PROJECT_FREE_ATTEMPTS} excess × {PENALTY_PER_EXTRA_ATTEMPT.toFixed(1)} deducted)
                 </span>
               )}
             </span>

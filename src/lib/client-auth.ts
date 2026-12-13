@@ -1,4 +1,5 @@
 import { CURRICULUM_LESSONS } from './curriculum';
+import { PROJECT_LESSON_ID, SCORING } from './lab-config';
 
 export interface ClientUser {
   sub: string;
@@ -29,15 +30,22 @@ const CHEAT_EVENTS_PREFIX = 'tk_cheat_events_v1_';
 const FACE_OVERRIDE_PREFIX = 'tk_face_override_v1_';
 
 /** Free attempts ("turns") per exercise before the penalty kicks in. */
-export const FREE_ATTEMPTS = 3;
+export const FREE_ATTEMPTS = SCORING.lessonFreeAttempts;
+/** Free attempts for the final project exercise (see lab-config SCORING). */
+export const PROJECT_FREE_ATTEMPTS = SCORING.projectFreeAttempts;
+
+/** Free-attempt allowance for a lesson: project lesson gets the higher threshold. */
+export function freeAttemptsForLesson(lessonId?: string): number {
+  return lessonId === PROJECT_LESSON_ID ? SCORING.projectFreeAttempts : SCORING.lessonFreeAttempts;
+}
 /** Marks deducted per attempt beyond FREE_ATTEMPTS, per exercise. */
-export const PENALTY_PER_EXTRA_ATTEMPT = 0.1;
+export const PENALTY_PER_EXTRA_ATTEMPT = SCORING.penaltyPerExtraAttemptTenths / 10;
 /** Marks deducted per skipped exercise (skip without attempting/passing). */
-export const SKIP_PENALTY = 0.2;
-export const SKIP_PENALTY_TENTHS = 2;
+export const SKIP_PENALTY = SCORING.lessonSkipPenaltyTenths / 10;
+export const SKIP_PENALTY_TENTHS = SCORING.lessonSkipPenaltyTenths;
 /** Marks deducted for skipping the final project itself (calculator-js).
  *  Mirrored server-side in grade-calculator.ts as 20 tenths — keep in sync. */
-export const PROJECT_SKIP_PENALTY = 2;
+export const PROJECT_SKIP_PENALTY = SCORING.projectSkipPenaltyTenths / 10;
 
 /**
  * No-expiry rule: progress, drafts, attempt counts, skips, and face data in
@@ -192,15 +200,16 @@ export function getAllAttempts(sub: string): Record<string, number> {
 }
 
 /** Penalty for one exercise: 0.1 per attempt beyond the first 3. */
-export function penaltyForAttempts(attempts: number): number {
-  const extra = Math.max(0, attempts - FREE_ATTEMPTS);
-  return Math.round(extra * PENALTY_PER_EXTRA_ATTEMPT * 10) / 10;
+export function penaltyForAttempts(attempts: number, lessonId?: string): number {
+  const extra = Math.max(0, attempts - freeAttemptsForLesson(lessonId));
+  return Math.round(extra * SCORING.penaltyPerExtraAttemptTenths) / 10;
 }
 
 /** Total penalty across all exercises, in integer tenths to avoid float drift. */
 export function getTotalPenaltyTenths(attempts: Record<string, number>): number {
-  return Object.values(attempts).reduce(
-    (sum, n) => sum + Math.max(0, n - FREE_ATTEMPTS),
+  return Object.entries(attempts).reduce(
+    (sum, [lessonId, n]) =>
+      sum + Math.max(0, n - freeAttemptsForLesson(lessonId)) * SCORING.penaltyPerExtraAttemptTenths,
     0
   );
 }
@@ -403,7 +412,8 @@ export function hasFaceOverride(sub: string): boolean {
 export type CheatEventType =
   | 'face-mismatch'
   | 'phone-detected'
-  | 'camera-change';
+  | 'camera-change'
+  | 'connectivity-flag';
 
 export interface CheatEvent {
   at: string;
@@ -412,7 +422,7 @@ export interface CheatEvent {
 }
 
 const CHEAT_EVENT_TYPES: CheatEventType[] = [
-  'face-mismatch', 'phone-detected', 'camera-change',
+  'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag',
 ];
 
 export function getCheatEvents(sub: string): CheatEvent[] {

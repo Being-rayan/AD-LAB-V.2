@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { generateNonEditableReportPdf } from '../../lib/pdf-report';
 import { verifySignedPayload, type AuthUser, type SignedGradePayload } from '../../lib/server-crypto';
+import { checkSubmitted, uploadSubmission } from '../../lib/drive-upload';
 
 export const prerender = false;
 
@@ -20,6 +21,16 @@ export const POST: APIRoute = async ({ request }) => {
     const body = await request.json();
     const gradeToken = String(body?.gradeToken || '');
     const grade = verifySignedPayload<SignedGradePayload>(gradeToken);
+
+    // Duplicate-submission guard: a report already in the instructor's
+    // Drive means this student has submitted — refuse regeneration.
+    const submissionState = await checkSubmitted(user);
+    if (submissionState === 'exists') {
+      return new Response(
+        JSON.stringify({ error: 'You have already submitted this lab — your report already exists with the instructor.' }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
     if (!grade || grade.sub !== user.sub) {
       return new Response(
@@ -74,7 +85,7 @@ export const POST: APIRoute = async ({ request }) => {
     // results are never logged client-side; anything else from older
     // clients is filtered out here.
     const validCheatTypes = new Set([
-      'face-mismatch', 'phone-detected', 'camera-change',
+      'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag',
     ]);
     const cheatEvents: { at: string; type: string; detail: string }[] = [];
     if (Array.isArray(body?.cheatEvents)) {
@@ -99,6 +110,21 @@ export const POST: APIRoute = async ({ request }) => {
       evidenceSnapshots,
       cheatEvents,
     });
+
+    // Archive to the instructor's Drive BEFORE the student downloads.
+    // Unconfigured Drive (dev/demo) skips silently; a configured-but-failed
+    // upload refuses the download so the submission is never lost.
+    if (submissionState === 'absent') {
+      try {
+        await uploadSubmission(user, pdfBuffer);
+      } catch (uploadError) {
+        const uploadMessage = uploadError instanceof Error ? uploadError.message : 'Drive upload failed';
+        return new Response(JSON.stringify({ error: `Submission upload failed (${uploadMessage}). Please try downloading again.` }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
 
     return new Response(new Uint8Array(pdfBuffer), {
       status: 200,

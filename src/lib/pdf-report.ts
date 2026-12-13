@@ -9,7 +9,7 @@ import { computeVerificationHash, type AuthUser, type SignedGradePayload } from 
 // pdfkit is bundled into the Vercel function, so its package-directory font
 // loading fails at runtime; register the bundled standard font up front.
 (pdfkitModule as any).registerStdFonts?.(Helvetica);
-import { LAB_REPORT_TITLE } from './lab-config';
+import { LAB_REPORT_TITLE, PROJECT_LESSON_ID, SCORING } from './lab-config';
 
 function escapeHtml(str: string): string {
   return str
@@ -274,19 +274,19 @@ export async function generateNonEditableReportPdf(params: {
           .filter(([, n]) => n > 0)
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([id, n]) => {
-            const excess = Math.max(0, n - 3);
+            const excess = Math.max(0, n - (id === PROJECT_LESSON_ID ? SCORING.projectFreeAttempts : SCORING.lessonFreeAttempts));
             return `<tr>
               <td style="padding: 7px 12px; border-bottom: 1px solid #e2e8f0; font-family: monospace; font-size: 12px; color: #0f172a;">${escapeHtml(id)}</td>
               <td style="padding: 7px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; font-size: 12px;">${n}</td>
               <td style="padding: 7px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; font-size: 12px;">${excess}</td>
-              <td style="padding: 7px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; font-size: 12px; font-weight: 700; color: ${excess > 0 ? '#b45309' : '#166534'};">${excess > 0 ? '−' + (excess / 10).toFixed(1) : '0.0'}</td>
+              <td style="padding: 7px 12px; border-bottom: 1px solid #e2e8f0; text-align: center; font-size: 12px; font-weight: 700; color: ${excess > 0 ? '#b45309' : '#166534'};">${excess > 0 ? '−' + ((excess * SCORING.penaltyPerExtraAttemptTenths) / 10).toFixed(1) : '0.0'}</td>
             </tr>`;
           })
           .join('');
         if (!rows && skipPenalty === 0) return '';
         return `
       <h2 style="font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 10px;">
-        Attempts & Penalty Breakdown (3 free attempts per exercise, −0.1 per extra attempt; lesson skip −0.2 each; project skip −2.0)
+        Attempts & Penalty Breakdown (${SCORING.lessonFreeAttempts} free attempts per lesson exercise, ${SCORING.projectFreeAttempts} for the project, −${(SCORING.penaltyPerExtraAttemptTenths / 10).toFixed(1)} per extra attempt; lesson skip −${(SCORING.lessonSkipPenaltyTenths / 10).toFixed(1)} each; project skip −${(SCORING.projectSkipPenaltyTenths / 10).toFixed(1)})
       </h2>
       <table style="width: 100%; border-collapse: collapse; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; margin-bottom: 10px;">
         <thead>
@@ -304,7 +304,7 @@ export async function generateNonEditableReportPdf(params: {
         Attempts penalty: <strong style="color: ${penalty > 0 ? '#b45309' : '#166534'};">−${penalty.toFixed(1)}</strong> &nbsp;·&nbsp;
         Skip penalty: <strong style="color: ${skipPenalty > 0 ? '#b45309' : '#166534'};">−${skipPenalty.toFixed(1)}</strong> &nbsp;·&nbsp;
         <strong>Final score: ${finalScore} / ${grade.maxScore}</strong>
-        ${skipped.length > 0 ? `<div style="margin-top: 6px; color: #92400e;">Skipped: ${skipped.filter((id) => id !== 'calculator-js').length > 0 ? `lesson exercises (${skipped.filter((id) => id !== 'calculator-js').length} × −0.2): ${skipped.filter((id) => id !== 'calculator-js').map((id) => `<span style="font-family: monospace;">${escapeHtml(id)}</span>`).join(', ')}` : ''}${skipped.includes('calculator-js') ? `${skipped.filter((id) => id !== 'calculator-js').length > 0 ? ' · ' : ''}final project skipped (−2.0)` : ''}</div>` : ''}
+        ${skipped.length > 0 ? `<div style="margin-top: 6px; color: #92400e;">Skipped: ${skipped.filter((id) => id !== 'calculator-js').length > 0 ? `lesson exercises (${skipped.filter((id) => id !== 'calculator-js').length} × −${(SCORING.lessonSkipPenaltyTenths / 10).toFixed(1)}): ${skipped.filter((id) => id !== 'calculator-js').map((id) => `<span style="font-family: monospace;">${escapeHtml(id)}</span>`).join(', ')}` : ''}${skipped.includes('calculator-js') ? `${skipped.filter((id) => id !== 'calculator-js').length > 0 ? ' · ' : ''}final project skipped (−${(SCORING.projectSkipPenaltyTenths / 10).toFixed(1)})` : ''}</div>` : ''}
         ${violationCount > 0 || overrideUsed ? `<div style="margin-top: 6px; color: #475569;">FaceGuard: ${violationCount} violation incident(s) logged${overrideUsed ? ' · Instructor override used' : ''} — see evidence appendix.</div>` : ''}
       </div>`;
       })()}
@@ -499,6 +499,7 @@ export async function generateNonEditableReportPdf(params: {
       'face-mismatch': 'Face mismatch (different person)',
       'phone-detected': 'Cell phone detected',
       'camera-change': 'Camera changed',
+      'connectivity-flag': 'Internet-off check: local typing ceased while offline',
     };
     const summaryLine = `<div style="background:#fef2f2; border:1px solid #fecaca; border-radius:10px; padding:12px 16px; margin-bottom:16px; font-size:12px; color:#991b1b;">
       <strong>${cheatEvents.length}</strong> suspicious event(s) recorded · Events are client-recorded indicators for instructor review — not automatic deductions.
