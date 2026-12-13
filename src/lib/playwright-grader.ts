@@ -2,6 +2,7 @@ import http from 'node:http';
 import { launchChromium } from './chromium-launch';
 import type { GradeCriterionResult } from './server-crypto';
 import type { CalculatorGradingData } from './variants';
+import { isProjectRequestAllowed } from './grader-network';
 
 export interface CalculatorFiles {
   html: string;
@@ -22,7 +23,10 @@ function startTempServer(files: CalculatorFiles): Promise<{ server: http.Server;
     const server = http.createServer((req, res) => {
       const urlPath = (req.url || '/').split('?')[0];
       if (urlPath === '/' || urlPath === '/index.html') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'self' data: 'unsafe-inline'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'",
+        });
         res.end(files.html);
       } else if (urlPath === '/style.css' || urlPath === '/styles.css') {
         res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
@@ -50,7 +54,8 @@ function startTempServer(files: CalculatorFiles): Promise<{ server: http.Server;
 
 export async function gradeCalculatorWithPlaywright(
   files: CalculatorFiles,
-  variant?: CalculatorGradingData
+  variant?: CalculatorGradingData,
+  launcher: typeof launchChromium = launchChromium
 ): Promise<PlaywrightGradeReport> {
   // Per-student grading operands (derived server-side from the verified
   // session sub — see variants.ts). The calculator is identical for everyone;
@@ -70,12 +75,28 @@ export async function gradeCalculatorWithPlaywright(
     };
   const digitSeq = (value: string | number): string[][] => [...String(value)].map((d) => [d]);
   const { server, url } = await startTempServer(files);
-  const browser = await launchChromium();
+  let browser: Awaited<ReturnType<typeof launchChromium>> | null = null;
+  let deadline: ReturnType<typeof setTimeout> | null = null;
   const pageErrors: string[] = [];
 
   try {
-    const context = await browser.newContext({ viewport: { width: 800, height: 700 } });
+    browser = await launcher();
+    deadline = setTimeout(() => { void browser?.close().catch(() => {}); }, 35_000);
+    const context = await browser.newContext({
+      viewport: { width: 800, height: 700 },
+      serviceWorkers: 'block',
+    });
+    await context.route('**/*', async (route) => {
+      const request = route.request();
+      if (isProjectRequestAllowed(request.url(), url, request.method())) {
+        await route.continue();
+        return;
+      }
+      await route.abort('blockedbyclient');
+    });
+    await context.routeWebSocket('**/*', (socket) => socket.close());
     const page = await context.newPage();
+    page.setDefaultTimeout(3_000);
 
     page.on('pageerror', (err) => {
       pageErrors.push(err.message);
@@ -283,7 +304,11 @@ export async function gradeCalculatorWithPlaywright(
       gradedAt: new Date().toISOString(),
     };
   } finally {
-    await browser.close();
-    await new Promise<void>((res) => server.close(() => res()));
+    if (deadline) clearTimeout(deadline);
+    try {
+      if (browser) await browser.close();
+    } finally {
+      await new Promise<void>((res) => server.close(() => res()));
+    }
   }
 }

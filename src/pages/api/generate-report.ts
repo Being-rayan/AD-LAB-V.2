@@ -2,14 +2,16 @@ import type { APIRoute } from 'astro';
 import { generateNonEditableReportPdf } from '../../lib/pdf-report';
 import { verifySignedPayload, type AuthUser, type SignedGradePayload } from '../../lib/server-crypto';
 import { checkSubmitted, uploadSubmission } from '../../lib/drive-upload';
+import { acquireWork, ApiLimitError, readJsonLimited } from '../../lib/api-guard';
 
 export const prerender = false;
 
 export const POST: APIRoute = async ({ request }) => {
+  let release = () => {};
   try {
     const authHeader = request.headers.get('authorization') || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const user = verifySignedPayload<AuthUser>(token);
+    const user = verifySignedPayload<AuthUser>(token, 'session');
 
     if (!user) {
       return new Response(JSON.stringify({ error: 'Google authentication required.' }), {
@@ -17,10 +19,11 @@ export const POST: APIRoute = async ({ request }) => {
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    release = acquireWork('report', user.sub);
 
-    const body = await request.json();
+    const body = await readJsonLimited(request, 6_000_000);
     const gradeToken = String(body?.gradeToken || '');
-    const grade = verifySignedPayload<SignedGradePayload>(gradeToken);
+    const grade = verifySignedPayload<SignedGradePayload>(gradeToken, 'grade');
 
     // Duplicate-submission guard: a report already in the instructor's
     // Drive means this student has submitted — refuse regeneration.
@@ -32,7 +35,7 @@ export const POST: APIRoute = async ({ request }) => {
       );
     }
 
-    if (!grade || grade.sub !== user.sub) {
+    if (!grade || grade.sub !== user.sub || grade.mode !== user.mode || grade.email !== user.email) {
       return new Response(
         JSON.stringify({ error: 'Valid Playwright grade token for the signed-in user is required.' }),
         { status: 403, headers: { 'Content-Type': 'application/json' } }
@@ -40,7 +43,7 @@ export const POST: APIRoute = async ({ request }) => {
     }
 
     const completedLessons = Array.isArray(body?.completedLessons)
-      ? body.completedLessons.map((x: unknown) => String(x))
+      ? body.completedLessons.slice(0, 19).map((x: unknown) => String(x).slice(0, 120))
       : [];
 
     // Source snapshot printed in the PDF appendix (file structure + code).
@@ -52,6 +55,9 @@ export const POST: APIRoute = async ({ request }) => {
         const content = String((f as { content?: unknown })?.content || '').slice(0, 100_000);
         if (path) files.push({ path, content });
       }
+    }
+    if (files.reduce((sum, file) => sum + file.content.length, 0) > 300_000) {
+      throw new ApiLimitError('Report source is too large.', 413);
     }
 
     // FaceGuard evidence (client-captured, capped): enrollment face image +
@@ -137,8 +143,10 @@ export const POST: APIRoute = async ({ request }) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'PDF generation failed';
     return new Response(JSON.stringify({ error: message }), {
-      status: 500,
+      status: error instanceof ApiLimitError ? error.status : 500,
       headers: { 'Content-Type': 'application/json' },
     });
+  } finally {
+    release();
   }
 };

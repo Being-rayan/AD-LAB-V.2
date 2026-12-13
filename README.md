@@ -21,8 +21,8 @@ On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`. Open `
 Edit `.env` before starting:
 
 - Set `AUTH_SECRET` to a new random value. Do not use the example placeholder.
-- For real Google sign-in, set `PUBLIC_GOOGLE_CLIENT_ID` and add the local and deployed origins to its OAuth Web client. Leave `PUBLIC_ALLOW_DUMMY_LOGIN=false` for assessed use.
-- For local practice without Google sign-in, leave the client ID empty and set `PUBLIC_ALLOW_DUMMY_LOGIN=true`. This accepts any typed email and does **not** verify student identity.
+- For assessed use, set `PUBLIC_LAB_MODE=assessed`, `PUBLIC_GOOGLE_CLIENT_ID`, `KIIT_ALLOWED_HOSTED_DOMAINS`, and server-only `KIIT_STUDENT_ROSTER_JSON` keyed by Google's stable account `sub`. The roster entry must match the verified email and provide the approved name and roll number. Dummy login is refused in this mode.
+- For local practice without Google sign-in, leave the client ID empty and set `PUBLIC_LAB_MODE=practice` and `PUBLIC_ALLOW_DUMMY_LOGIN=true`. This accepts any typed email and does **not** verify student identity.
 - Set `INSTRUCTOR_OVERRIDE_PIN` if instructors need FaceGuard camera overrides.
 - Configure `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY`, and `DRIVE_ROOT_FOLDER_ID` to archive final reports in an instructor Drive folder. If they are missing, archive and duplicate-submission checks are disabled.
 
@@ -32,13 +32,16 @@ See [`.env.example`](.env.example) for the full variables and setup notes. Never
 
 ```bash
 npm run build
+npm run test:security
 ```
 
 The command runs Astro checks, builds the site and API routes, then corrects the Vercel function runtime to Node 24. Build output is generated under `.vercel/output`. The root `package-lock.json` pins application dependencies; `src/templates/default/package-lock.json` belongs to the starter WebContainer project. Both are part of the repository.
 
+Security checks cover roster matching, token purposes, request limits, grader network policy, and browser-launch cleanup. Per-instance request limits need a shared platform rate limit across all serverless instances. The grader permits only its own local GET assets and blocks other browser requests, including WebSockets. Grading is capped at 35 seconds; PDF rendering is capped at 30 pages and 50 seconds.
+
 ## Student workflow
 
-1. Sign in with a Google ID token, or use dummy sign-in for practice. Enter a full name and roll number. With Google sign-in, the profile step collects the roll number.
+1. In assessed mode, sign in with an approved KIIT Google account; the approved name and roll number come from the server roster. In practice mode, use Google or dummy sign-in and enter a name and roll number in the profile/demo flow.
 2. Complete the 19 lessons in order. Eighteen lesson exercises use browser checks; the final calculator project uses a server-side Playwright grader. Passing or skipping a lesson exercise unlocks the next lesson.
 3. Lesson exercises allow **3 free evaluations**. The final project allows **5 free grading attempts**. Each extra attempt deducts **0.1 marks** from the final score. Skipping a lesson exercise deducts **0.2 marks**; skipping the final project deducts **2.0 marks** and gives it a raw score of zero.
 4. A 5/5 raw project score or a project skip exposes PDF download in the UI. The report includes the score, penalties, submitted source, identity, and available FaceGuard evidence. When Drive is configured, the server archives the PDF before returning it to the student.

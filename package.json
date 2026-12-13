@@ -8,7 +8,8 @@
     "build": "astro check && astro build && node scripts/fix-vercel-runtime.mjs",
     "dev": "astro dev",
     "preview": "astro preview",
-    "start": "astro dev"
+    "start": "astro dev",
+    "test:security": "node --experimental-strip-types --test tests/security.test.mjs"
   },
   "dependencies": {
     "@astrojs/vercel": "^7.8.2",

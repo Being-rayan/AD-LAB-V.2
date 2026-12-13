@@ -3,6 +3,14 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-13 — Phase 1 identity and server security
+
+- **Request:** Fix audit findings 1, 3, 5, 6, 26, 27, and 28; document and push the result.
+- **Changed:** Added assessed/practice mode, exact KIIT hosted-domain and roster checks, fixed assessed identity, purpose-bound session/grade/override tokens, production secret checks, streamed request limits, per-instance work limits, grader/PDF network blocking and render deadlines, a 30-page report cap, reliable browser/server cleanup, and same-origin framing headers. Updated the setup, architecture, audit status, and security tests.
+- **Resolution:** Assessed login fails closed without a verified Google account present in the server roster. Submitted projects can load only their own local assets during grading. Browser launch failures release the temporary server. Practice login remains available only in practice mode.
+- **Checks:** Seven security tests passed, including a real local Chrome attempt to request an external test server (zero requests), wrong-purpose/expired tokens, roster rejection, byte limits, and forced launch failure. `npm run build` passed with 0 Astro check errors, 0 Astro check warnings, and 23 starter hints; Vite issued two existing FaceGuard chunk warnings, 19 lesson pages and home built, no solution artifact found, Node 24 output. `git diff --check` passed.
+- **Remaining live checks:** The actual KIIT hosted domain and approved Google-sub roster must be configured securely; real Google sign-in, Vercel Chromium, deployed response headers, and shared deployment-wide rate limiting were not verified. `npm audit` still reports 26 affected dependency entries. `npm audit fix --dry-run` proposed zero changes; the critical Astro and high TutorialKit chain require coordinated migration before an assessed production launch, so dependency versions were not forced in this phase.
+
 ## 2026-12-13 — Plan the fixes in five phases
 
 - **Request:** Prepare detailed prompts to fix the audit findings in five phases while keeping the lab's core teaching and grading workflow.

@@ -1,5 +1,7 @@
 import type { APIRoute } from 'astro';
 import { signPayload, verifySignedPayload, type AuthUser } from '../../../lib/server-crypto';
+import { isPracticeMode } from '../../../lib/assessment-config';
+import { ApiLimitError, readJsonLimited } from '../../../lib/api-guard';
 
 export const prerender = false;
 
@@ -14,15 +16,20 @@ export const POST: APIRoute = async ({ request }) => {
   try {
     const authHeader = request.headers.get('authorization') || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const user = verifySignedPayload<AuthUser>(token);
+    const user = verifySignedPayload<AuthUser>(token, 'session');
     if (!user) {
       return new Response(JSON.stringify({ error: 'Google authentication required.' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    if (!isPracticeMode()) {
+      return new Response(JSON.stringify({ error: 'Assessed student identity is fixed by the approved roster.' }), {
+        status: 403, headers: { 'Content-Type': 'application/json' },
+      });
+    }
 
-    const body = await request.json();
+    const body = await readJsonLimited(request, 4_000);
     const rollNo = String(body?.rollNo || '').trim();
     if (!rollNo) {
       return new Response(JSON.stringify({ error: 'Roll number is required' }), {
@@ -48,7 +55,7 @@ export const POST: APIRoute = async ({ request }) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Profile update failed';
     return new Response(JSON.stringify({ error: message }), {
-      status: 500,
+      status: error instanceof ApiLimitError ? error.status : 500,
       headers: { 'Content-Type': 'application/json' },
     });
   }

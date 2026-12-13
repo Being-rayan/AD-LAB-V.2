@@ -8,6 +8,36 @@ below as current. Tests used isolated browser profiles,
 synthetic students, local reports, and mocked external services where stated.
 No production account, submission, or instructor Drive folder was changed.
 
+## Phase 1 update — 13 December 2026
+
+| Finding | Current status | Evidence and remaining check |
+|---|---|---|
+| 1 — KIIT-only sign-in | Implemented in code; deployment pending | Assessed mode requires an exact Google `hd` allowlist and server-only roster keyed by verified `sub`. Local identity tests pass. Real KIIT OAuth and roster values must be configured and checked on the deployed site. |
+| 3 — grading-server network requests | Implemented; deployment pending | Playwright blocks requests except the project's local GET assets, blocks WebSockets and service workers, and applies a project CSP. A real local Chrome test confirmed a submitted external image made zero requests. Vercel Chromium still needs verification. |
+| 5 — token types | Implemented in code | Session, grade, and override tokens have distinct purposes, required expiry, and checked fields. Wrong-purpose and expired-token tests pass. Existing stored sessions must re-login. |
+| 6 — editable report identity | Implemented for assessed mode | The roster supplies the signed name and roll number, and the profile route rejects changes in assessed mode. Practice identities remain editable by design. |
+| 26 — resource limits | Partial | Streamed body/source limits, 35-second grader and 50-second/30-page report caps, and per-student frequency/concurrency limits are enforced in each function instance. Shared deployment-wide rate limiting still needs platform configuration; a live PDF stress check was not run. |
+| 27 — temporary-server leak | Implemented locally | A forced Chromium launch failure leaves no HTTP server open in the regression test. |
+| 28 — third-party framing | Configured; deployment pending | `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'` are in `vercel.json`; verify response headers after deployment. |
+
+Dependency triage: `npm audit` still reports 26 affected entries (1 critical,
+10 high, 13 moderate, 2 low). The audit reports no compatible automatic fix
+for Astro and the high-severity TutorialKit chain; the Vercel adapter's
+suggested fix is a major-version change. Phase 5 must upgrade and retest
+these packages together. No dependency version was changed in Phase 1.
+
+Urgent packages are `astro` (critical, including auth/XSS advisories),
+`@tutorialkit/astro`, `@tutorialkit/react`, `@tutorialkit/runtime`,
+`@tutorialkit/types`, `sharp`, `vite`, and `zod` (high, no compatible fix in
+the current graph). `node-fetch` comes through `face-api.js`; npm's suggested
+fix is a major FaceGuard dependency change. `tar` comes through
+`@astrojs/vercel → @vercel/nft → @mapbox/node-pre-gyp` and needs tar 8 while
+the installed parent uses tar 7. `npm audit fix --dry-run --json` proposed
+zero package changes. These unresolved advisories need a coordinated
+Astro/TutorialKit/FaceGuard migration and full browser retest before an
+assessed production launch; forcing upgrades blindly risks the existing
+WebContainer and face-detection paths.
+
 ## Findings
 
 ### 1. KIIT-only sign-in is missing — high priority

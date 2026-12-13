@@ -600,7 +600,7 @@ export function FaceGuard() {
     try {
       const res = await fetch('/api/auth/override', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getAuthState().sessionToken || ''}` },
         body: JSON.stringify({ pin: pin.trim() }),
       });
       const data = await res.json().catch(() => ({}));

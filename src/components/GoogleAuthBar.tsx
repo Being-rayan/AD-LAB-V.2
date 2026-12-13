@@ -73,8 +73,9 @@ export function GoogleAuthBar() {
   // flag is still honoured in development. Real Google sign-in (when a
   // Client ID is configured) always takes precedence over the dummy flow.
   const allowDemo =
-    import.meta.env.PUBLIC_ALLOW_DUMMY_LOGIN === 'true' ||
-    (import.meta.env.DEV && import.meta.env.PUBLIC_ALLOW_DEMO_GOOGLE_AUTH === 'true');
+    import.meta.env.PUBLIC_LAB_MODE === 'practice' &&
+    (import.meta.env.PUBLIC_ALLOW_DUMMY_LOGIN === 'true' ||
+      (import.meta.env.DEV && import.meta.env.PUBLIC_ALLOW_DEMO_GOOGLE_AUTH === 'true'));
 
   const syncState = () => {
     const auth = getAuthState();

@@ -2,12 +2,14 @@ import type { APIRoute } from 'astro';
 import { OAuth2Client } from 'google-auth-library';
 import crypto from 'node:crypto';
 import { signPayload, type AuthUser } from '../../../lib/server-crypto';
+import { approvedGoogleIdentity, isPracticeMode } from '../../../lib/assessment-config';
+import { ApiLimitError, readJsonLimited } from '../../../lib/api-guard';
 
 export const prerender = false;
 
 export const POST: APIRoute = async ({ request }) => {
   try {
-    const body = await request.json();
+    const body = await readJsonLimited(request, 16_000);
     const clientId = process.env.PUBLIC_GOOGLE_CLIENT_ID || import.meta.env.PUBLIC_GOOGLE_CLIENT_ID || '';
     // Dummy login mimics the Google sign-in flow for lab practice: it accepts
     // any typed email with NO password collected and NO verification, so it is
@@ -16,9 +18,9 @@ export const POST: APIRoute = async ({ request }) => {
     // (e.g. on Vercel for a demo deployment). The legacy dev-only flag is
     // still honoured in development.
     const allowDemo =
-      (process.env.PUBLIC_ALLOW_DUMMY_LOGIN || import.meta.env.PUBLIC_ALLOW_DUMMY_LOGIN) === 'true' ||
+      isPracticeMode() && ((process.env.PUBLIC_ALLOW_DUMMY_LOGIN || import.meta.env.PUBLIC_ALLOW_DUMMY_LOGIN) === 'true' ||
       (import.meta.env.DEV &&
-        (process.env.PUBLIC_ALLOW_DEMO_GOOGLE_AUTH || import.meta.env.PUBLIC_ALLOW_DEMO_GOOGLE_AUTH) === 'true');
+        (process.env.PUBLIC_ALLOW_DEMO_GOOGLE_AUTH || import.meta.env.PUBLIC_ALLOW_DEMO_GOOGLE_AUTH) === 'true'));
 
     let userPayload: AuthUser | null = null;
 
@@ -35,12 +37,21 @@ export const POST: APIRoute = async ({ request }) => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      const student = approvedGoogleIdentity(payload);
+      if (!student) {
+        return new Response(JSON.stringify({ error: 'This Google account is not approved for this assessed lab.' }), {
+          status: 403, headers: { 'Content-Type': 'application/json' },
+        });
+      }
 
       const now = Date.now();
       userPayload = {
+        purpose: 'session',
+        mode: isPracticeMode() ? 'practice' : 'assessed',
         sub: payload.sub,
         email: payload.email,
-        name: payload.name || payload.email.split('@')[0],
+        name: student.name,
+        rollNo: student.rollNo,
         picture: payload.picture,
         provider: 'google',
         iat: now,
@@ -74,6 +85,8 @@ export const POST: APIRoute = async ({ request }) => {
       const now = Date.now();
       const sub = 'demo-' + crypto.createHash('sha256').update(email).digest('hex').slice(0, 16);
       userPayload = {
+        purpose: 'session',
+        mode: 'practice',
         sub,
         email,
         name,
@@ -101,7 +114,7 @@ export const POST: APIRoute = async ({ request }) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Authentication failed';
     return new Response(JSON.stringify({ error: message }), {
-      status: 401,
+      status: error instanceof ApiLimitError ? error.status : 401,
       headers: { 'Content-Type': 'application/json' },
     });
   }

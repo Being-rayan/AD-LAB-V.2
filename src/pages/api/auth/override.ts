@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import crypto from 'node:crypto';
-import { signPayload } from '../../../lib/server-crypto';
+import { signPayload, verifySignedPayload, type AuthUser } from '../../../lib/server-crypto';
+import { readJsonLimited } from '../../../lib/api-guard';
 
 export const prerender = false;
 
@@ -23,6 +24,11 @@ function sha256(value: string): Buffer {
 }
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
+  const authorization = request.headers.get('authorization') || '';
+  const user = verifySignedPayload<AuthUser>(authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '', 'session');
+  if (!user) return new Response(JSON.stringify({ error: 'Student session required.' }), {
+    status: 401, headers: { 'Content-Type': 'application/json' },
+  });
   const expectedPin = process.env.INSTRUCTOR_OVERRIDE_PIN || import.meta.env.INSTRUCTOR_OVERRIDE_PIN;
   if (!expectedPin) {
     return new Response(
@@ -43,7 +49,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 
   let pin = '';
   try {
-    const body = await request.json();
+    const body = await readJsonLimited(request, 1_000);
     pin = String(body?.pin || '');
   } catch {
     pin = '';
@@ -61,7 +67,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 
   attempts.delete(ip);
   const exp = now + 2 * 60 * 60 * 1000;
-  const overrideToken = signPayload({ scope: 'face-bypass', iat: now, exp });
+  const overrideToken = signPayload({ purpose: 'face-override', sub: user.sub, iat: now, exp });
   return new Response(JSON.stringify({ overrideToken, exp }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },

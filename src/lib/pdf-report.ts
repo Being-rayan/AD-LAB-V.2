@@ -4,6 +4,7 @@ import * as pdfkitModule from 'pdfkit';
 // @ts-expect-error - pdfkit ships no types for its standard-fonts subpath.
 import Helvetica from 'pdfkit/standard-fonts/Helvetica';
 import { launchChromium } from './chromium-launch';
+import { ApiLimitError } from './api-guard';
 import { computeVerificationHash, type AuthUser, type SignedGradePayload } from './server-crypto';
 
 // pdfkit is bundled into the Vercel function, so its package-directory font
@@ -538,29 +539,37 @@ export async function generateNonEditableReportPdf(params: {
     }
   }
 
+  const pageCount = 1 + appendixPagesHtml.length + evidencePagesHtml.length + integrityPagesHtml.length;
+  if (pageCount > 30) throw new ApiLimitError('Report exceeds the 30-page rendering limit.', 413);
+
   const browser = await launchChromium();
   const pngPages: Buffer[] = [];
+  const deadline = setTimeout(() => { void browser.close().catch(() => {}); }, 50_000);
   try {
     const context = await browser.newContext({
       viewport: { width: 794, height: 1123 },
       deviceScaleFactor: 2,
+      serviceWorkers: 'block',
     });
+    await context.route('**/*', (route) => route.abort('blockedbyclient'));
     const page = await context.newPage();
-    await page.setContent(reportHtml, { waitUntil: 'load' });
-    pngPages.push(await page.screenshot({ type: 'png', fullPage: true }));
+    page.setDefaultTimeout(5_000);
+    await page.setContent(reportHtml, { waitUntil: 'load', timeout: 5_000 });
+    pngPages.push(await page.screenshot({ type: 'png', fullPage: true, timeout: 5_000 }));
     for (const html of appendixPagesHtml) {
-      await page.setContent(html, { waitUntil: 'load' });
-      pngPages.push(await page.screenshot({ type: 'png' }));
+      await page.setContent(html, { waitUntil: 'load', timeout: 5_000 });
+      pngPages.push(await page.screenshot({ type: 'png', timeout: 5_000 }));
     }
     for (const html of evidencePagesHtml) {
-      await page.setContent(html, { waitUntil: 'load' });
-      pngPages.push(await page.screenshot({ type: 'png' }));
+      await page.setContent(html, { waitUntil: 'load', timeout: 5_000 });
+      pngPages.push(await page.screenshot({ type: 'png', timeout: 5_000 }));
     }
     for (const html of integrityPagesHtml) {
-      await page.setContent(html, { waitUntil: 'load' });
-      pngPages.push(await page.screenshot({ type: 'png' }));
+      await page.setContent(html, { waitUntil: 'load', timeout: 5_000 });
+      pngPages.push(await page.screenshot({ type: 'png', timeout: 5_000 }));
     }
   } finally {
+    clearTimeout(deadline);
     await browser.close();
   }
 

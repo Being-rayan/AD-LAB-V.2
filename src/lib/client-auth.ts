@@ -2,6 +2,8 @@ import { CURRICULUM_LESSONS } from './curriculum';
 import { PROJECT_LESSON_ID, SCORING } from './lab-config';
 
 export interface ClientUser {
+  purpose: 'session';
+  mode: 'practice' | 'assessed';
   sub: string;
   email: string;
   name: string;
@@ -61,7 +63,9 @@ export function getAuthState(): AuthState {
     const raw = localStorage.getItem(AUTH_STORAGE_KEY);
     if (!raw) return { user: null, sessionToken: null };
     const parsed = JSON.parse(raw) as AuthState;
-    if (parsed?.user?.sub && parsed?.sessionToken) {
+    const expectedMode = import.meta.env.PUBLIC_LAB_MODE === 'practice' ? 'practice' : 'assessed';
+    if (parsed?.user?.sub && parsed?.sessionToken &&
+        parsed.user.purpose === 'session' && parsed.user.mode === expectedMode) {
       // Server sessions expire after 24h; drop stale ones locally too.
       if (typeof parsed.user.exp === 'number' && Date.now() > parsed.user.exp) {
         localStorage.removeItem(AUTH_STORAGE_KEY);
@@ -69,6 +73,7 @@ export function getAuthState(): AuthState {
       }
       return parsed;
     }
+    localStorage.removeItem(AUTH_STORAGE_KEY);
     return { user: null, sessionToken: null };
   } catch {
     return { user: null, sessionToken: null };

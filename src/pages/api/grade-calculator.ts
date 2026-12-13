@@ -5,14 +5,16 @@ import { CURRICULUM_LESSONS } from '../../lib/curriculum';
 import { PROJECT_LESSON_ID, SCORING } from '../../lib/lab-config';
 import { checkSubmitted } from '../../lib/drive-upload';
 import { signPayload, verifySignedPayload, type AuthUser, type SignedGradePayload } from '../../lib/server-crypto';
+import { acquireWork, ApiLimitError, readJsonLimited } from '../../lib/api-guard';
 
 export const prerender = false;
 
 export const POST: APIRoute = async ({ request }) => {
+  let release = () => {};
   try {
     const authHeader = request.headers.get('authorization') || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const user = verifySignedPayload<AuthUser>(token);
+    const user = verifySignedPayload<AuthUser>(token, 'session');
 
     if (!user) {
       return new Response(JSON.stringify({ error: 'Google authentication required to grade the project.' }), {
@@ -20,6 +22,7 @@ export const POST: APIRoute = async ({ request }) => {
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    release = acquireWork('grade', user.sub);
 
     // Duplicate-submission guard (instructor Drive): once this student's
     // report exists there, grading is closed — even from another device.
@@ -31,10 +34,13 @@ export const POST: APIRoute = async ({ request }) => {
       );
     }
 
-    const body = await request.json();
+    const body = await readJsonLimited(request, 350_000);
     const html = String(body?.html || '');
     const css = String(body?.css || '');
     const js = String(body?.js || '');
+    if (html.length > 100_000 || css.length > 100_000 || js.length > 100_000) {
+      throw new ApiLimitError('Each project file must be at most 100,000 characters.', 413);
+    }
 
     // Attempt counts ("turns") per lesson, tracked client-side. Sanitize:
     // keep only string keys with positive integer counts (cap each at 999).
@@ -115,6 +121,8 @@ export const POST: APIRoute = async ({ request }) => {
     const report = { ...graded, penalty, skipPenalty, skipped, totalPenalty, finalScore, attempts };
 
     const gradePayload: SignedGradePayload = {
+      purpose: 'grade',
+      mode: user.mode,
       sub: user.sub,
       email: user.email,
       score: graded.score,
@@ -127,6 +135,7 @@ export const POST: APIRoute = async ({ request }) => {
       finalScore,
       attempts,
       gradedAt: graded.gradedAt,
+      iat: Date.now(),
       exp: Date.now() + 2 * 60 * 60 * 1000,
     };
 
@@ -139,8 +148,10 @@ export const POST: APIRoute = async ({ request }) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Playwright grading failed';
     return new Response(JSON.stringify({ error: message }), {
-      status: 500,
+      status: error instanceof ApiLimitError ? error.status : 500,
       headers: { 'Content-Type': 'application/json' },
     });
+  } finally {
+    release();
   }
 };
