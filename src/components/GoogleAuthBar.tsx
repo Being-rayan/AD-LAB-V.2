@@ -7,7 +7,7 @@ import {
   type ClientUser,
 } from '../lib/client-auth';
 import { CURRICULUM_LESSONS } from '../lib/curriculum';
-import { enterAppFullscreen, exitAppFullscreen, markIntentionalExit } from '../lib/fullscreen';
+import { enterAppFullscreen, exitAppFullscreen, isFullscreen, markIntentionalExit } from '../lib/fullscreen';
 
 declare global {
   interface Window {
@@ -35,6 +35,7 @@ declare global {
 export function GoogleAuthBar() {
   const [user, setUser] = useState<ClientUser | null>(null);
   const [completedCount, setCompletedCount] = useState(0);
+  const [inFullscreen, setInFullscreen] = useState(false);
   // Dummy login flow (mimics Google sign-in): email entry -> confirmation.
   // NO password is ever collected.
   const [dummyStep, setDummyStep] = useState<'closed' | 'email' | 'confirm'>('closed');
@@ -49,6 +50,21 @@ export function GoogleAuthBar() {
   const gsiBtnRef = useRef<HTMLDivElement>(null);
   const loginScreenBtnRef = useRef<HTMLDivElement>(null);
   const gsiReadyRef = useRef(false);
+
+  // Track fullscreen so the top-bar button can demand a genuine-gesture
+  // click when needed. (Automatic attempts after awaited sign-in fetch /
+  // face detection have no transient user activation and are rejected by
+  // browsers; the button click is the reliable entry path.)
+  useEffect(() => {
+    const sync = () => setInFullscreen(isFullscreen());
+    sync();
+    document.addEventListener('fullscreenchange', sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
 
   const clientId = import.meta.env.PUBLIC_GOOGLE_CLIENT_ID || '';
   // Dummy login (any email, NO password collected, no verification) mimics the
@@ -362,14 +378,25 @@ export function GoogleAuthBar() {
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => void enterAppFullscreen()}
-          className="px-2.5 py-1 rounded-md text-xs font-medium border border-tk-elements-app-borderColor hover:bg-blue-500/10 hover:text-blue-600 transition-colors cursor-pointer"
-          title="Enter full screen"
-        >
-          ⛶ Fullscreen
-        </button>
+        {inFullscreen ? (
+          <button
+            type="button"
+            onClick={() => void enterAppFullscreen()}
+            className="px-2.5 py-1 rounded-md text-xs font-medium border border-tk-elements-app-borderColor hover:bg-blue-500/10 hover:text-blue-600 transition-colors cursor-pointer"
+            title="Enter full screen"
+          >
+            ⛶ Fullscreen
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void enterAppFullscreen()}
+            className="px-3 py-1.5 rounded-md text-xs font-bold border-2 border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300 hover:bg-amber-500/35 transition-colors cursor-pointer animate-pulse"
+            title="Full screen is required during the lab — click to enter"
+          >
+            ⛶ Enter Fullscreen (required)
+          </button>
+        )}
         <button
           type="button"
           onClick={handleExit}

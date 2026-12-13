@@ -79,26 +79,25 @@ export function AntiCheatGuard() {
       }
     };
 
-    // DevTools-open heuristics (warn-only): in fullscreen the outer and
+    // DevTools-open heuristic (warn-only): in fullscreen the outer and
     // inner window sizes should match; a docked DevTools pane shrinks the
-    // inner viewport. The debugger-timing check catches undocked DevTools
-    // (the `debugger;` statement only pauses when DevTools is open).
-    // Requiring two consecutive suspicious checks avoids one-off jank.
+    // inner viewport. Requiring two consecutive suspicious checks avoids
+    // one-off jank. NOTE: a previous `debugger;` timing check was removed —
+    // with DevTools open it PAUSED all page JavaScript every 900ms,
+    // freezing typing/scrolling and delaying this very warning (and
+    // exercise evaluation). The size-delta check is free and sufficient
+    // for a warn-only deterrent.
     let devtoolsStreak = 0;
     const devtoolsTimer = window.setInterval(() => {
       const widthDelta = window.outerWidth - window.innerWidth;
       const heightDelta = window.outerHeight - window.innerHeight;
-      const t0 = performance.now();
-      // eslint-disable-next-line no-debugger
-      debugger;
-      const pauseMs = performance.now() - t0;
-      const suspicious = widthDelta > 180 || heightDelta > 160 || pauseMs > 250;
+      const suspicious = widthDelta > 180 || heightDelta > 160;
       devtoolsStreak = suspicious ? devtoolsStreak + 1 : 0;
       if (devtoolsStreak >= 2) {
         devtoolsStreak = 0;
         trigger('Developer tools appear to be open. They are not allowed during the lab — please close them and press "Continue".');
       }
-    }, 900);
+    }, 2000);
 
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();

@@ -313,6 +313,41 @@ export function getFaceDescriptor(sub: string): number[] | null {
   }
 }
 
+/**
+ * Multi-template faceprints (same storage key). Enrollment stores several
+ * descriptors collected over ~2s so later verification matches against the
+ * *best* template instead of one brittle frame — a single enrollment frame
+ * (often captured while looking down after typing the liveness code) made
+ * returning-student verification fail across lighting/pose changes.
+ * Legacy single-descriptor arrays (`[0.1, 0.2, …]`) read as one template.
+ */
+export function saveFaceDescriptors(sub: string, descriptors: number[][]): void {
+  if (typeof window === 'undefined' || !sub || descriptors.length === 0) return;
+  try {
+    localStorage.setItem(`${FACE_DESCRIPTOR_PREFIX}${sub}`, JSON.stringify(descriptors));
+  } catch {
+    // ignore
+  }
+}
+
+export function getFaceDescriptors(sub: string): number[][] {
+  if (typeof window === 'undefined' || !sub) return [];
+  try {
+    const raw = localStorage.getItem(`${FACE_DESCRIPTOR_PREFIX}${sub}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return [];
+    // Legacy format: a single flat descriptor array of numbers.
+    if (typeof parsed[0] === 'number') return [parsed as number[]];
+    // Current format: array of descriptor arrays.
+    return parsed.filter(
+      (d): d is number[] => Array.isArray(d) && d.length > 0 && typeof d[0] === 'number'
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function saveFaceImage(sub: string, imageDataUrl: string): void {
   if (typeof window === 'undefined' || !sub || !imageDataUrl) return;
   try {

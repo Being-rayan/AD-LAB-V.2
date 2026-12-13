@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addFaceSnapshot,
   getAuthState,
-  getFaceDescriptor,
+  getFaceDescriptors,
   hasFaceOverride,
-  saveFaceDescriptor,
+  saveFaceDescriptors,
   recordCheatEvent,
   saveFaceImage,
   setFaceOverride,
@@ -25,7 +25,7 @@ import { generateTypedCode, TYPED_CODE_ATTEMPTS } from '../lib/face-guard';
  *
  * Flow: after sign-in (and roll-number profile step), the student enrolls the
  * most prominent face (descriptor + snapshot image) after a random liveness
- * challenge. While monitoring (~1s ticks), violations — no prominent face,
+ * challenge. While monitoring (~3s ticks), violations — no prominent face,
  * face mismatch, not facing the screen, cell phone in frame, camera switch —
  * blur the screen behind an overlay that only dismisses after successful
  * re-verification. Random challenges also fire every 3–7 minutes. An
@@ -62,10 +62,11 @@ export function FaceGuard() {
   const fgRef = useRef<any>(null);
   const faceapiRef = useRef<any>(null);
   const phoneModelRef = useRef<any>(null);
-  const descriptorRef = useRef<number[] | null>(null);
+  const descriptorsRef = useRef<number[][]>([]);
   const startedForRef = useRef<string | null>(null);
   const deviceIdRef = useRef<string | null>(null);
   const countersRef = useRef({ absent: 0, mismatch: 0, pose: 0, phone: 0 });
+  const tickCountRef = useRef(0);
   const monitorTimerRef = useRef<number | null>(null);
   const challengeTimerRef = useRef<number | null>(null);
   const busyRef = useRef(false);
@@ -234,8 +235,8 @@ export function FaceGuard() {
         // Explicit identity check before resuming monitoring: the typed
         // code only proves *someone* live is present.
         const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
-        const stored = descriptorRef.current;
-        if (face && stored && fg.euclideanDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD) {
+        const stored = descriptorsRef.current;
+        if (face && stored.length > 0 && fg.minDescriptorDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD) {
           enterMonitoring(sub);
         } else if (face) {
           triggerViolation(sub, 'A different person was detected. Only the enrolled student may work on this lab.');
@@ -270,6 +271,7 @@ export function FaceGuard() {
         const video = getFaceVideo();
         if (!fg || !video) return;
         busyRef.current = true;
+        tickCountRef.current += 1;
         try {
           const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
           // Shared with InternetOffCheck (face-presence sampling). Local-only.
@@ -278,15 +280,15 @@ export function FaceGuard() {
           if (!face) {
             c.absent += 1;
             c.mismatch = 0;
-            if (c.absent >= 5) {
+            if (c.absent >= 2) { // ~6s without a face at 3s ticks
               triggerViolation(sub, 'Face not detected. Please sit in front of the screen facing the camera.');
               return;
             }
           } else {
             c.absent = 0;
-            const stored = descriptorRef.current;
-            // Fail closed: no stored descriptor counts as a mismatch tick.
-            if (!stored || fg.euclideanDistance(face.descriptor, stored) > fg.MATCH_THRESHOLD) {
+            const stored = descriptorsRef.current;
+            // Fail closed: no stored templates count as a mismatch tick.
+            if (stored.length === 0 || fg.minDescriptorDistance(face.descriptor, stored) > fg.MATCH_THRESHOLD) {
               c.mismatch += 1;
               if (c.mismatch >= 3) {
                 triggerViolation(sub, 'A different person was detected. Only the enrolled student may work on this lab.');
@@ -298,11 +300,11 @@ export function FaceGuard() {
             if (!fg.isFacingScreen(face)) {
               c.pose += 1;
               // Head-pose grace period: ~60s of CONTINUOUS off-pose before
-              // triggering (1 tick ≈ 1s, counter resets on any facing tick).
+              // triggering (1 tick ≈ 3s, counter resets on any facing tick).
               // Deliberately long — pose is warn-only and false positives
               // (looking down at keyboard/paper) must not interrupt the lab.
               // Other checks (absent/mismatch/phone) keep their fast triggers.
-              if (c.pose >= 60) {
+              if (c.pose >= 20) { // ~60s continuous off-pose at 3s ticks
                 triggerViolation(sub, 'Please look at the screen in front of you.');
                 return;
               }
@@ -310,7 +312,11 @@ export function FaceGuard() {
               c.pose = 0;
             }
           }
-          if (phoneModelRef.current) {
+          // Phone net is the priciest per-tick model: run it every tick on
+          // GPU, every 3rd tick (~9s) on the CPU fallback backend.
+          const phoneEvery = fg.getFaceBackend() === 'cpu' ? 3 : 1;
+          if (phoneModelRef.current && tickCountRef.current % phoneEvery === 0) {
+            await fg.yieldToUi();
             const phone = await fg.detectCellPhone(video, phoneModelRef.current).catch(() => false);
             if (phone) {
               c.phone += 1;
@@ -325,7 +331,7 @@ export function FaceGuard() {
         } finally {
           busyRef.current = false;
         }
-      }, 1000);
+      }, 3000);
       scheduleRandomChallenge();
     },
     [go, scheduleRandomChallenge, triggerViolation]
@@ -347,19 +353,24 @@ export function FaceGuard() {
         go('violation');
         return false;
       }
-      // Capture the most prominent face as the enrolled identity.
-      let face = null;
-      for (let i = 0; i < 40 && !face; i++) {
-        face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
-        if (!face) await new Promise((r) => setTimeout(r, 250));
+      // Capture several templates of the prominent face while it faces the
+      // camera, so later verification matches the best template. A single
+      // frame (often captured while looking down after typing the code)
+      // made returning verification fail across lighting/pose changes.
+      const samples: number[][] = [];
+      const deadline = Date.now() + 15_000;
+      while (samples.length < 6 && Date.now() < deadline) {
+        const candidate = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+        if (candidate && fg.isFacingScreen(candidate)) samples.push(candidate.descriptor);
+        if (samples.length < 6) await new Promise((r) => setTimeout(r, 250));
       }
-      if (!face) {
-        setViolationReason('No face could be detected. Please sit in front of the camera in good light.');
+      if (samples.length === 0) {
+        setViolationReason('No face could be detected. Please sit in front of the camera in good light. Look directly at the camera.');
         go('violation');
         return false;
       }
-      descriptorRef.current = face.descriptor;
-      saveFaceDescriptor(sub, face.descriptor);
+      descriptorsRef.current = samples;
+      saveFaceDescriptors(sub, samples);
       const image = captureFaceSnapshot();
       if (image) saveFaceImage(sub, image);
       recordEvidence(sub, 'enroll');
@@ -396,30 +407,32 @@ export function FaceGuard() {
         const video = await waitForVideo();
         if (!video) throw new Error('Camera video is not available yet. Please retry.');
 
-        const existing = getFaceDescriptor(sub);
-        if (existing) {
+        const existing = getFaceDescriptors(sub);
+        if (existing.length > 0) {
           // Returning student: re-verify against the stored faceprint instead
           // of enrolling a new identity.
-          descriptorRef.current = existing;
+          descriptorsRef.current = existing;
           go('enroll');
           setStatusMsg('Welcome back — verifying your face…');
           const live = await runLiveness();
-          // Poll a few frames and take the best (minimum) distance, so one
-          // badly-lit frame doesn't lock out the genuine student.
+          // Poll frames for up to ~10s and take the best (minimum) distance
+          // over all samples and enrolled templates, so a badly-lit or
+          // angled early frame — or a different lighting/pose than at
+          // enrollment — doesn't lock out the genuine student.
           let bestFace = null;
           let bestDistance = Infinity;
           if (live) {
-            for (let i = 0; i < 5; i++) {
+            for (let i = 0; i < 15; i++) {
               const candidate = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
               if (candidate) {
-                const d = fg.euclideanDistance(candidate.descriptor, existing);
+                const d = fg.minDescriptorDistance(candidate.descriptor, existing);
                 if (d < bestDistance) {
                   bestDistance = d;
                   bestFace = candidate;
                 }
                 if (bestDistance <= fg.MATCH_THRESHOLD) break;
               }
-              await new Promise((r) => setTimeout(r, 400));
+              await new Promise((r) => setTimeout(r, 300));
             }
           }
           if (bestFace && bestDistance <= fg.MATCH_THRESHOLD) {
@@ -522,14 +535,14 @@ export function FaceGuard() {
       // Two consecutive clean checks: enrolled face, facing screen, no phone.
       for (let i = 0; i < 2; i++) {
         const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
-        const stored = descriptorRef.current;
+        const stored = descriptorsRef.current;
         const phone = phoneModelRef.current
           ? await fg.detectCellPhone(video, phoneModelRef.current).catch(() => false)
           : false;
         const ok =
           !!face &&
-          !!stored &&
-          fg.euclideanDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD &&
+          stored.length > 0 &&
+          fg.minDescriptorDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD &&
           fg.isFacingScreen(face) &&
           !phone;
         if (!ok) {

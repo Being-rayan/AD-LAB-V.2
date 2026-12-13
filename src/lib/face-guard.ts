@@ -53,6 +53,13 @@ type FaceApiModule = any; // face-api.js surface used here (loaded dynamically)
 
 let faceApiPromise: Promise<FaceApiModule> | null = null;
 
+/** Backend chosen by loadFaceModels ('webgl' probed OK, else 'cpu'). */
+let selectedBackend: 'webgl' | 'cpu' = 'cpu';
+
+export function getFaceBackend(): 'webgl' | 'cpu' {
+  return selectedBackend;
+}
+
 export function loadFaceModels(): Promise<FaceApiModule> {
   if (!faceApiPromise) {
     faceApiPromise = (async () => {
@@ -62,20 +69,38 @@ export function loadFaceModels(): Promise<FaceApiModule> {
         faceapi.nets.faceLandmark68Net.loadFromUri(FACE_MODEL_URL),
         faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_URL),
       ]);
-      // Pin the CPU backend: tfjs 1.7's WebGL kernels are fragile on
-      // modern/WebGL2-only environments ("Kernel 'FromPixels' not
-      // registered"), and CPU inference at 320px is fast enough for
-      // enrollment + 1s monitoring ticks. Initialize face-api's (tfjs 1.7) backend NOW, before COCO-SSD's
-      // tfjs 3.21 is imported anywhere: tfjs shares a global backend
-      // registry across copies, and early initialization pins face-api to
-      // its own backend instance (importing 3.21 first cross-wires the
-      // engines and detection dies with "c.toFloat is not a function").
+      // Backend selection: prefer WebGL (GPU — 10–50× faster than CPU, no
+      // main-thread saturation on slow processors), but PROBE the actual
+      // FromPixels kernel first: tfjs 1.7's WebGL can initialize yet lack
+      // kernels on modern/WebGL2-only or headless environments ("Kernel
+      // 'FromPixels' not registered" — detection then returns null
+      // forever, looking exactly like "no face"). On probe failure fall
+      // back to CPU (slower, but works everywhere). Initialize face-api's
+      // (tfjs 1.7) backend NOW, before COCO-SSD's tfjs 3.21 is imported
+      // anywhere: tfjs shares a global backend registry across copies, and
+      // early initialization pins face-api to its own backend instance
+      // (importing 3.21 first cross-wires the engines and detection dies
+      // with "c.toFloat is not a function").
+      let backend: 'webgl' | 'cpu' = 'cpu';
       try {
-        await faceapi.tf.setBackend('cpu');
+        await faceapi.tf.setBackend('webgl');
         await faceapi.tf.ready();
+        const probeCanvas = document.createElement('canvas');
+        probeCanvas.width = 8;
+        probeCanvas.height = 8;
+        faceapi.tf.tidy(() => {
+          faceapi.tf.browser.fromPixels(probeCanvas).mean().dataSync();
+        });
+        backend = 'webgl';
       } catch {
-        // Detection itself logs the real error (see detectProminentFace).
+        try {
+          await faceapi.tf.setBackend('cpu');
+          await faceapi.tf.ready();
+        } catch {
+          // Detection itself logs the real error (see detectProminentFace).
+        }
       }
+      selectedBackend = backend;
       return faceapi;
     })();
   }
@@ -120,6 +145,9 @@ async function detectProminentFaceInner(
   faceapi: FaceApiModule
 ): Promise<ProminentFace | null> {
   const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+  // Let queued UI events (keys, clicks, fullscreenchange) run before this
+  // tick's synchronous inference burst — bounds input latency even on CPU.
+  await yieldToUi();
   const detections = await faceapi
     .detectAllFaces(video, options)
     .withFaceLandmarks()
@@ -169,6 +197,25 @@ export function euclideanDistance(a: number[], b: number[]): number {
     sum += d * d;
   }
   return Math.sqrt(sum);
+}
+
+/** Minimum distance from a candidate descriptor to any enrolled template. */
+export function minDescriptorDistance(candidate: number[], templates: number[][]): number {
+  let best = Infinity;
+  for (const t of templates) {
+    const d = euclideanDistance(candidate, t);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * Macrotask yield: lets queued browser events (input, fullscreenchange,
+ * renders) run between ML stages. Microtask awaits alone do NOT flush the
+ * event queue, which is how a tick's inference burst starved input/Esc.
+ */
+export function yieldToUi(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 /** Generous facing check: normal screen use must never trip this. */

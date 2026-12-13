@@ -24,6 +24,47 @@ interface Props {
   lessonId: string;
 }
 
+/**
+ * Current editor files, with live editor documents overlaid on the runner
+ * snapshot. The runner snapshot can lag the visible editor (editor→runner
+ * sync timing), which made correct code fail evaluation when Evaluate was
+ * clicked right after typing. Overlaying the live documents guarantees the
+ * evaluation checks exactly what the student sees.
+ */
+function getLiveFiles(): Record<string, string> {
+  const files = { ...tutorialStore.takeSnapshot().files };
+  try {
+    const docs = tutorialStore.documents.get() as Record<
+      string,
+      { value?: unknown } | undefined
+    >;
+    for (const [path, doc] of Object.entries(docs)) {
+      if (doc && typeof doc.value === 'string') {
+        files[path.replace(/^\//, '')] = doc.value;
+      }
+    }
+  } catch {
+    // Editor not ready — snapshot alone is best-effort.
+  }
+  return files;
+}
+
+/** Content-only signature of the editor documents (ignores scroll state). */
+function docsSignature(): string {
+  try {
+    const docs = tutorialStore.documents.get() as Record<
+      string,
+      { value?: unknown } | undefined
+    >;
+    const entries = Object.entries(docs)
+      .map(([path, doc]) => [path, typeof doc?.value === 'string' ? doc.value : ''])
+      .sort((a, b) => a[0].localeCompare(b[0]));
+    return JSON.stringify(entries);
+  } catch {
+    return '';
+  }
+}
+
 export function ExerciseGate({ lessonId }: Props) {
   const [user, setUser] = useState<ClientUser | null>(null);
   const [completed, setCompleted] = useState(false);
@@ -32,6 +73,11 @@ export function ExerciseGate({ lessonId }: Props) {
   const [attempts, setAttempts] = useState(0);
   const [result, setResult] = useState<TestResult | null>(null);
   const restoredRef = useRef<string | null>(null);
+  // Draft-restore guard: once the student edits anything after the lesson
+  // documents land, a late draft restore must never overwrite their code.
+  const editedRef = useRef(false);
+  const applyingRestoreRef = useRef(false);
+  const baselineSigRef = useRef<string | null>(null);
 
   const lessonIdx = getLessonIndexById(lessonId);
   const nextLesson = lessonIdx >= 0 && lessonIdx < CURRICULUM_LESSONS.length - 1
@@ -63,23 +109,47 @@ export function ExerciseGate({ lessonId }: Props) {
     };
   }, [lessonId]);
 
+  // Track student edits (document content changes after the post-load
+  // baseline) so a late draft restore can never clobber fresh typing.
+  useEffect(() => {
+    if (!user) return;
+    const unsubscribe = tutorialStore.documents.subscribe(() => {
+      if (baselineSigRef.current === null || applyingRestoreRef.current) return;
+      if (docsSignature() !== baselineSigRef.current) editedRef.current = true;
+    });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [user, lessonId]);
+
   // Restore this student's saved draft for this lesson once the lesson files
   // have loaded into the editor (so exiting/rejoining resumes half-written code).
   useEffect(() => {
     if (!user) return;
     const key = `${user.sub}:${lessonId}`;
     if (restoredRef.current === key) return;
+    editedRef.current = false;
+    baselineSigRef.current = null;
+    applyingRestoreRef.current = false;
     const unsubscribe = tutorialStore.lessonFullyLoaded.subscribe((loaded) => {
       if (!loaded || restoredRef.current === key) return;
       restoredRef.current = key;
+      baselineSigRef.current = docsSignature();
+      if (editedRef.current) return; // student already typed — do not overwrite
       const draft = getDraft(user.sub, lessonId);
       if (draft) {
-        for (const [path, content] of Object.entries(draft)) {
-          try {
-            tutorialStore.updateFile(path, content);
-          } catch {
-            // File may not exist in this lesson anymore; skip it.
+        applyingRestoreRef.current = true;
+        try {
+          for (const [path, content] of Object.entries(draft)) {
+            try {
+              tutorialStore.updateFile(path, content);
+            } catch {
+              // File may not exist in this lesson anymore; skip it.
+            }
           }
+        } finally {
+          applyingRestoreRef.current = false;
+          baselineSigRef.current = docsSignature();
         }
       }
     });
@@ -94,7 +164,7 @@ export function ExerciseGate({ lessonId }: Props) {
     if (!user) return;
     const save = () => {
       try {
-        saveDraft(user.sub, lessonId, tutorialStore.takeSnapshot().files);
+        saveDraft(user.sub, lessonId, getLiveFiles());
       } catch {
         // Editor not ready yet; next tick will save.
       }
@@ -131,8 +201,9 @@ export function ExerciseGate({ lessonId }: Props) {
     if (!completed) {
       setAttempts(recordAttempt(user.sub, lessonId));
     }
-    const snapshot = tutorialStore.takeSnapshot();
-    const res = evaluateExercise(lessonId, snapshot.files, user.sub);
+    // Evaluate the live editor contents (not just the runner snapshot,
+    // which can lag the last keystrokes) — see getLiveFiles.
+    const res = evaluateExercise(lessonId, getLiveFiles(), user.sub);
     setResult(res);
     if (res.passed) {
       markLessonCompleted(lessonId);
