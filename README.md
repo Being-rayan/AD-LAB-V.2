@@ -65,7 +65,7 @@ Attempts, skips, drafts, and lesson progress currently live in browser storage. 
 | `public/models/face-api/` | Local face model manifests and binary shards |
 | `scripts/` | Vercel runtime correction after build |
 
-For architecture and verification rules, read [AGENTS.md](AGENTS.md). For lesson and project authoring, read [LESSONS.md](LESSONS.md). Changes and checks are recorded in [WORK_LOG.md](WORK_LOG.md). Outstanding findings and test limits are in [AUDIT_REPORT.md](AUDIT_REPORT.md).
+For architecture and verification rules, read [AGENTS.md](AGENTS.md). For lesson and project authoring, read [LESSONS.md](LESSONS.md). Changes and checks are recorded in [WORK_LOG.md](WORK_LOG.md). Outstanding findings and test limits are in [AUDIT_REPORT.md](AUDIT_REPORT.md). The five implementation prompts are in [UPGRADE_PHASES.md](UPGRADE_PHASES.md).
 
 ## Deployment
 

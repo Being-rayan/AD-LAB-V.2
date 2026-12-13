@@ -3,6 +3,13 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-13 — Plan the fixes in five phases
+
+- **Request:** Prepare detailed prompts to fix the audit findings in five phases while keeping the lab's core teaching and grading workflow.
+- **Changed:** Added `UPGRADE_PHASES.md` with a coverage map for all 30 audit findings, implementation prompts, verification criteria, and documentation requirements. Linked it from the README.
+- **Resolution:** The phases cover identity/server security, lessons and saved work, grading/submission, FaceGuard/offline usability, and release verification in dependency order.
+- **Checks:** The coverage map includes all 30 audit headings exactly once and `git diff --check` passed. `npm run build` exited 0: Astro reported 0 errors, 0 warnings, and 23 starter-file hints; 19 lessons plus the home page built, no solution artifact appeared, and the Vercel runtime is Node 24. No application code or dependencies changed.
+
 ## 2026-12-13 — Publish the complete project to AD-LAB-V.2
 
 - **Request:** Connect this project to `Being-rayan/AD-LAB-V.2` and include every project-owned file with clear documentation.
