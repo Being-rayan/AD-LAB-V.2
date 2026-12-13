@@ -1,19 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { getAuthState, type ClientUser } from '../lib/client-auth';
+import { getAuthState, recordCheatEvent, type ClientUser } from '../lib/client-auth';
 import { consumeIntentionalExit, enterAppFullscreen, isFullscreen } from '../lib/fullscreen';
 
 /**
  * Anti-cheat guard, active only while a student is logged in.
  *
- * Blocks (preventDefault + blur/warning overlay):
- *  - Esc key, and exiting fullscreen (browsers reserve Esc to leave
- *    fullscreen, so that case is detected via `fullscreenchange`)
- *  - Ctrl/Cmd+C (copy) and Ctrl/Cmd+V (paste), plus copy/paste/cut events
- *  - PrintScreen key (where the browser/OS delivers it to the page)
- *  - Right-click context menu
- *  - F12 and F2 keys, Ctrl+Shift+I/J/C (DevTools/inspect), Ctrl+U (view
- *    source), Ctrl+S (save page)
- *  - DevTools being opened (viewport-delta + debugger-timing heuristics)
+ * Allowlist lockdown (preventDefault + blur/warning overlay): while signed
+ * in, the screen is visible only for legitimate actions — typing in the
+ * code editor/form inputs, reading navigation keys, scrolling and clicking.
+ * EVERYTHING else (Esc, all F-keys, PrintScreen on keydown+keyup, every
+ * Ctrl/Cmd/Alt combination, modified clicks opening tabs, drag-out, zoom)
+ * immediately raises the block screen. Window blur / tab switching are
+ * detected on return (suppressed during FaceGuard busy screens and Wi-Fi
+ * block screens). Exit via the top-bar Exit button is the only way out.
  *
  * DevTools detection is warn-only (it can false-positive on odd window
  * setups): it triggers the same overlay, never an automatic deduction. A
@@ -47,36 +46,58 @@ export function AntiCheatGuard() {
       setViolation((prev) => prev ?? message);
     };
 
+    // Allowlist lockdown: while signed in the screen is visible only for
+    // legitimate actions — typing in the editor/inputs, reading navigation
+    // keys, scrolling and clicking. EVERY other key/combination raises the
+    // block screen immediately.
+    const NAV_KEYS = new Set([
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+      'PageUp', 'PageDown', 'Home', 'End', 'Tab', 'Enter', ' ',
+    ]);
+    const logScreenshot = () => {
+      if (user?.sub) {
+        recordCheatEvent(user.sub, 'screenshot-attempt', 'PrintScreen key pressed during the lab');
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      const key = e.key.toLowerCase();
-      if (e.key === 'Escape' || e.code === 'Escape') {
+      if (e.isComposing) return;
+      // PrintScreen: block on keydown AND keyup (Windows captures on keyup).
+      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
         e.preventDefault();
-        trigger('The Esc key is disabled during the lab. Press "Continue" to return to full screen.');
-      } else if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
-        e.preventDefault();
+        logScreenshot();
         trigger('Screenshots (PrintScreen) are not allowed during the lab.');
-      } else if (e.key === 'F12' || e.code === 'F12') {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      const el = e.target as HTMLElement | null;
+      const inMonaco = !!el?.closest?.('.monaco-editor');
+      const editable =
+        inMonaco || el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA' || el?.isContentEditable === true;
+      if (inMonaco) {
+        // Editor: plain typing, undo/redo/select-all/find combos, Alt+Arrow move-line.
+        if (e.altKey && !mod && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) return;
+        if (mod && !e.altKey && (e.code === 'KeyZ' || e.code === 'KeyY' || e.code === 'KeyA' || e.code === 'KeyF')) return;
+        if (!mod && !e.altKey) return;
+      } else if (editable) {
+        // Form inputs (FaceGuard code/PIN, profile): plain typing only.
+        if (!mod && !e.altKey) return;
+      } else if (!mod && !e.altKey && (NAV_KEYS.has(e.key) || NAV_KEYS.has(e.code))) {
+        return; // reading/UI navigation: arrows, PgUp/PgDn, Home/End, Tab, Enter, Space
+      }
+      e.preventDefault();
+      if (e.key === 'Escape' || e.code === 'Escape') {
+        trigger('The Esc key is disabled during the lab. Press "Continue" to return to full screen.');
+      } else if (/^F\d+$/.test(e.key) || /^F\d+$/.test(e.code)) {
+        trigger('Function keys are disabled during the lab.');
+      } else {
+        trigger('Only typing in the code editor, scrolling, and clicking are allowed during the lab.');
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
         e.preventDefault();
-        trigger('Developer tools (F12) are disabled during the lab.');
-      } else if (e.key === 'F2' || e.code === 'F2') {
-        e.preventDefault();
-        trigger('The F2 key is disabled during the lab.');
-      } else if (mod && e.shiftKey && (e.code === 'KeyI' || e.code === 'KeyJ' || e.code === 'KeyC' || key === 'i' || key === 'j' || key === 'c')) {
-        e.preventDefault();
-        trigger('Developer tools are disabled during the lab.');
-      } else if (mod && (e.code === 'KeyU' || key === 'u')) {
-        e.preventDefault();
-        trigger('Viewing the page source (Ctrl+U) is disabled during the lab.');
-      } else if (mod && (e.code === 'KeyS' || key === 's')) {
-        e.preventDefault();
-        trigger('Saving the page (Ctrl+S) is disabled during the lab.');
-      } else if (mod && (e.code === 'KeyC' || key === 'c')) {
-        e.preventDefault();
-        trigger('Copying (Ctrl+C) is disabled during the lab.');
-      } else if (mod && (e.code === 'KeyV' || key === 'v')) {
-        e.preventDefault();
-        trigger('Pasting (Ctrl+V) is disabled during the lab. Please type your code yourself.');
+        logScreenshot();
+        trigger('Screenshots (PrintScreen) are not allowed during the lab.');
       }
     };
 
@@ -137,15 +158,80 @@ export function AntiCheatGuard() {
       const p = (window as unknown as { __tkFaceGuardPhase?: string }).__tkFaceGuardPhase;
       return p === 'starting' || p === 'enroll' || p === 'challenge' || p === 'violation' || p === 'error';
     };
+    // Wi-Fi block screens (InternetOffCheck 'off'/'on' phases) are the
+    // sanctioned block then — AntiCheatGuard must not stack its own.
+    const wifiBlockActive = () => {
+      const p = (window as unknown as { __tkInternetCheckPhase?: string }).__tkInternetCheckPhase;
+      return p === 'off' || p === 'on';
+    };
     const checkFullscreenGate = () => {
       if (isFullscreen()) {
         setNeedsFullscreen(false);
         return;
       }
-      if (!document.hidden && !faceBusy()) setNeedsFullscreen(true);
+      if (!document.hidden && !faceBusy() && !wifiBlockActive()) setNeedsFullscreen(true);
+      else if (faceBusy() || wifiBlockActive()) setNeedsFullscreen(false);
     };
     const gateTimer = window.setInterval(checkFullscreenGate, 1000);
     document.addEventListener('astro:page-load', checkFullscreenGate);
+
+    // Tab/window-switch detection: blur (alt-tab, screenshot tools, DevTools
+    // focus) or a hidden tab raises the block screen on return — suppressed
+    // while FaceGuard screens are busy and while a Wi-Fi block screen is up
+    // (leaving to toggle Wi-Fi is the sanctioned excursion there).
+    let blurTimer: number | null = null;
+    let hiddenAt = 0;
+    const onBlur = () => {
+      if (blurTimer !== null) return;
+      blurTimer = window.setTimeout(() => {
+        blurTimer = null;
+        if (!document.hidden && !faceBusy() && !wifiBlockActive()) {
+          trigger('Window lost focus — switching windows/tabs or taking screenshots is not allowed during the lab. Click Continue to return.');
+        }
+      }, 600);
+    };
+    const onFocus = () => {
+      if (blurTimer !== null) { window.clearTimeout(blurTimer); blurTimer = null; }
+    };
+    const onVisibility = () => {
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      if (hiddenAt && Date.now() - hiddenAt > 1000 && !faceBusy() && !wifiBlockActive()) {
+        trigger('Tab/window switching is not allowed during the lab. Click Continue to return.');
+      }
+      hiddenAt = 0;
+    };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    // Modified clicks (new tab/window), drag-out, and Ctrl-zoom are blocked.
+    const onModifiedClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (anchor && (e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1)) {
+        e.preventDefault();
+        e.stopPropagation();
+        trigger('Opening links in new tabs or windows is not allowed during the lab.');
+      }
+    };
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button === 1) onModifiedClick(e);
+    };
+    const onDragStart = (e: DragEvent) => {
+      e.preventDefault();
+      trigger('Dragging content out of the lab is not allowed during the lab.');
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        trigger('Zooming is disabled during the lab.');
+      }
+    };
+    document.addEventListener('click', onModifiedClick, true);
+    document.addEventListener('auxclick', onAuxClick, true);
+    window.addEventListener('dragstart', onDragStart, true);
+    window.addEventListener('wheel', onWheel, { capture: true, passive: false });
+    window.addEventListener('keyup', onKeyUp, true);
 
     wasFullscreenRef.current = isFullscreen();
     window.addEventListener('keydown', onKeyDown, true);
@@ -159,6 +245,14 @@ export function AntiCheatGuard() {
       window.clearInterval(gateTimer);
       document.removeEventListener('astro:page-load', checkFullscreenGate);
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('click', onModifiedClick, true);
+      document.removeEventListener('auxclick', onAuxClick, true);
+      window.removeEventListener('dragstart', onDragStart, true);
+      window.removeEventListener('wheel', onWheel, true);
       window.removeEventListener('contextmenu', onContextMenu, true);
       window.removeEventListener('copy', onCopyPaste, true);
       window.removeEventListener('paste', onCopyPaste, true);

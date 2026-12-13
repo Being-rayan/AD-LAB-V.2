@@ -448,7 +448,8 @@ export type CheatEventType =
   | 'face-mismatch'
   | 'phone-detected'
   | 'camera-change'
-  | 'connectivity-flag';
+  | 'connectivity-flag'
+  | 'screenshot-attempt';
 
 export interface CheatEvent {
   at: string;
@@ -457,7 +458,7 @@ export interface CheatEvent {
 }
 
 const CHEAT_EVENT_TYPES: CheatEventType[] = [
-  'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag',
+  'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag', 'screenshot-attempt',
 ];
 
 export function getCheatEvents(sub: string): CheatEvent[] {

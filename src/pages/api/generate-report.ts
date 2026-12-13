@@ -85,7 +85,7 @@ export const POST: APIRoute = async ({ request }) => {
     // results are never logged client-side; anything else from older
     // clients is filtered out here.
     const validCheatTypes = new Set([
-      'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag',
+      'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag', 'screenshot-attempt',
     ]);
     const cheatEvents: { at: string; type: string; detail: string }[] = [];
     if (Array.isArray(body?.cheatEvents)) {

@@ -500,6 +500,7 @@ export async function generateNonEditableReportPdf(params: {
       'phone-detected': 'Cell phone detected',
       'camera-change': 'Camera changed',
       'connectivity-flag': 'Internet-off check: local typing ceased while offline',
+      'screenshot-attempt': 'PrintScreen / screenshot attempt during the lab',
     };
     const summaryLine = `<div style="background:#fef2f2; border:1px solid #fecaca; border-radius:10px; padding:12px 16px; margin-bottom:16px; font-size:12px; color:#991b1b;">
       <strong>${cheatEvents.length}</strong> suspicious event(s) recorded · Events are client-recorded indicators for instructor review — not automatic deductions.

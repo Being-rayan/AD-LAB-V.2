@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { getAuthState, recordCheatEvent, type ClientUser } from '../lib/client-auth';
+import { enterAppFullscreen } from '../lib/fullscreen';
 
 /**
  * Remote-assistance spot checks via forced internet-off windows
  * (AGENTS.md §6/§7).
  *
  * During CODING sessions in lessons that need no internet, at random
- * intervals a compact banner asks the student to turn Wi-Fi OFF. The app
+ * intervals the screen blocks behind an overlay asking the student to turn
+ * Wi-Fi OFF (Continue re-enters fullscreen once ping-confirmed). The app
  * confirms the offline state with same-origin pings; EDITOR input rate is
  * measured in the 2 minutes before vs. a 90s offline window (plus
  * FaceGuard face-presence sampling), then Wi-Fi must be restored (ping
@@ -103,11 +105,13 @@ export function InternetOffCheck() {
   const [user, setUser] = useState<ClientUser | null>(null);
   const [phase, setPhase] = useState<BannerPhase | null>(null);
   const [remainingSec, setRemainingSec] = useState(0);
+  const [canContinue, setCanContinue] = useState(false);
 
   const inputTimesRef = useRef<number[]>([]);
   const editorInputTimesRef = useRef<number[]>([]);
   const phaseRef = useRef<BannerPhase | null>(null);
   const skipRestoreRef = useRef(false);
+  const resumeRef = useRef(false);
   const timerRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
   const runningRef = useRef(false);
@@ -151,6 +155,9 @@ export function InternetOffCheck() {
 
   useEffect(() => {
     phaseRef.current = phase;
+    // AntiCheatGuard suppresses its own stacking overlays while a Wi-Fi
+    // block screen is showing (phases 'off'/'on').
+    (window as unknown as { __tkInternetCheckPhase?: BannerPhase | null }).__tkInternetCheckPhase = phase;
   }, [phase]);
 
   // Wi-Fi must be ON to move to another lesson: while a check is running
@@ -243,8 +250,10 @@ export function InternetOffCheck() {
           (countInWindow(promptAt - BASELINE_WINDOW_MS, promptAt) / BASELINE_WINDOW_MS) * 60_000
         );
         skipRestoreRef.current = false;
+        resumeRef.current = false;
+        setCanContinue(false);
 
-        // Compact banner (NOT a full-screen cover): turn Wi-Fi OFF,
+        // Blocked overlay: turn Wi-Fi OFF, then Continue (re-enters fullscreen).
         // ping-confirmed. A navigation attempt sets skipRestoreRef, which
         // cuts straight to the restore phase below.
         setPhase('off');
@@ -252,16 +261,18 @@ export function InternetOffCheck() {
         let offlineAt: number | null = null;
         let aborted = false;
         let failStreak = 0;
+        // Blocked overlay until Wi-Fi OFF is ping-confirmed AND the student
+        // clicks Continue (which re-enters fullscreen).
         while (!cancelledRef.current && !aborted) {
           if (skipRestoreRef.current) { aborted = true; break; }
-          if (!navigator.onLine) { offlineAt = Date.now(); break; }
-          if (await ping()) {
-            failStreak = 0;
-          } else {
-            failStreak += 1;
-            if (failStreak >= 2) { offlineAt = Date.now(); break; }
+          if (!offlineAt) {
+            if (!navigator.onLine) offlineAt = Date.now();
+            else if (await ping()) failStreak = 0;
+            else if (++failStreak >= 2) offlineAt = Date.now();
           }
-          await sleep(2500);
+          if (offlineAt) setCanContinue(true);
+          if (offlineAt && resumeRef.current) break;
+          await sleep(offlineAt ? 400 : 2500);
         }
         if (cancelledRef.current) return;
         if (!aborted && !offlineAt) return;
@@ -301,17 +312,21 @@ export function InternetOffCheck() {
           facePct = faceSamples > 0 ? Math.round((facePresent / faceSamples) * 100) : null;
         }
 
-        // Wi-Fi must be back ON before proceeding to the next lesson
-        // (navigation is also intercepted above while a check runs).
+        // Wi-Fi must be back ON before proceeding to the next lesson.
+        // Blocked overlay until restore is ping-confirmed AND the student
+        // clicks Continue (which re-enters fullscreen).
         setPhase('on');
+        setCanContinue(false);
+        resumeRef.current = false;
         let restored = false;
         const restoreDeadline = Date.now() + RESTORE_TIMEOUT_MS;
         while (Date.now() < restoreDeadline && !cancelledRef.current) {
-          if (navigator.onLine && (await ping())) {
+          if (!restored && navigator.onLine && (await ping())) {
             restored = true;
-            break;
+            setCanContinue(true);
           }
-          await sleep(2500);
+          if (restored && resumeRef.current) break;
+          await sleep(restored ? 400 : 2500);
         }
         if (cancelledRef.current) return;
         setPhase(null);
@@ -387,22 +402,42 @@ export function InternetOffCheck() {
     );
   }
 
-  // Compact banner for the off/on phases (same footprint as the 'during'
-  // banner — the lesson stays visible/usable around it). The check itself
-  // still gates progression: offline/restore are ping-confirmed, and
-  // lesson navigation is intercepted until Wi-Fi is back ON.
+  // Blocked overlay for the Wi-Fi OFF/ON steps: the screen stays blocked
+  // until the ping-confirmed state change, then Continue (genuine click)
+  // re-enters fullscreen and resumes. Leaving the page to toggle Wi-Fi is
+  // sanctioned here — AntiCheatGuard suppresses its own overlays while
+  // these phases are active (via __tkInternetCheckPhase).
   const turningOff = phase === 'off';
   return (
     <div
-      className="fixed top-16 left-1/2 -translate-x-1/2 z-[9995] bg-amber-500 border-amber-300 text-slate-900 rounded-xl shadow-2xl px-5 py-3 text-center border-2 pointer-events-none max-w-md"
-      role="status"
-      aria-live="polite"
+      className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/60 p-4"
+      style={{ backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)' }}
+      role="alertdialog"
+      aria-modal="true"
+      aria-label="Internet-off check"
     >
-      <div className="text-[11px] font-bold uppercase tracking-wider opacity-80">Internet-off check</div>
-      <div className="text-sm font-semibold mt-0.5">
-        {turningOff
-          ? 'Turn OFF your Wi-Fi now — keep coding locally. This clears automatically once Wi-Fi off is confirmed.'
-          : 'Turn your Wi-Fi back ON now — required before moving to the next lesson. This clears automatically once restored.'}
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-2 border-amber-500 shadow-2xl p-6 text-center">
+        <div className="text-4xl mb-2">🌐</div>
+        <h2 className="text-lg font-bold m-0">Internet-off check</h2>
+        <p className="text-sm mt-2 mb-0">
+          {turningOff
+            ? 'Please turn OFF your Wi-Fi now (leaving the page to do so is fine), then click Continue to re-enter full screen.'
+            : 'Please turn your Wi-Fi back ON now (leaving the page to do so is fine), then click Continue to re-enter full screen.'}
+        </p>
+        <button
+          type="button"
+          disabled={!canContinue}
+          onClick={() => {
+            resumeRef.current = true;
+            void enterAppFullscreen();
+          }}
+          className="mt-4 px-5 py-2 rounded-lg text-sm font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        >
+          {canContinue ? 'Continue — re-enter full screen' : 'Waiting for Wi-Fi change…'}
+        </button>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-3 mb-0">
+          Routine integrity spot-check (announced at lab start). The button enables automatically once the connection change is confirmed.
+        </p>
       </div>
     </div>
   );
