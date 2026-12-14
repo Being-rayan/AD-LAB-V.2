@@ -52,6 +52,15 @@ try {
   await page.waitForFunction(() => localStorage.getItem('tk_face_descriptor_v1_abandoned-student') === null &&
     localStorage.getItem('tk_face_image_v1_orphaned-student') === null &&
     localStorage.getItem('tk_cheat_events_v1_abandoned-student') === null);
+  const preLoginClipboard = await page.evaluate(() => {
+    const shortcut = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true, cancelable: true });
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    document.body.dispatchEvent(shortcut);
+    document.body.dispatchEvent(paste);
+    return { shortcutBlocked: shortcut.defaultPrevented, pasteBlocked: paste.defaultPrevented };
+  });
+  assert.deepEqual(preLoginClipboard, { shortcutBlocked: false, pasteBlocked: false },
+    'clipboard remains available before a student signs in');
   await page.getByRole('button', { name: 'Sign in with Google' }).first().click();
   await page.locator('#dummy-email').fill('faceguard-workflow@example.com');
   await page.locator('#dummy-name').fill('FaceGuard Workflow');
@@ -113,13 +122,35 @@ try {
   assert.ok(contrast >= 4.5, `Next Lesson contrast was ${contrast.toFixed(2)}:1`);
 
   const controls = await page.evaluate(() => {
-    const event = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
-    document.body.dispatchEvent(event);
+    const blockedShortcuts = ['c', 'v', 'x'].map((key) => {
+      const event = new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    const browserShortcut = new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(browserShortcut);
+    const clipboardEvents = ['copy', 'cut', 'paste'].map((type) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    const copyButton = document.querySelector('button[title="Copy to clipboard"]');
+    const copyButtonEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
+    copyButton?.dispatchEvent(copyButtonEvent);
     const contextMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
     document.body.dispatchEvent(contextMenu);
-    return { keyboardBlocked: event.defaultPrevented, contextMenuBlocked: contextMenu.defaultPrevented };
+    return {
+      blockedShortcuts,
+      browserShortcutBlocked: browserShortcut.defaultPrevented,
+      clipboardEvents,
+      copyButtonBlocked: copyButtonEvent.defaultPrevented,
+      contextMenuBlocked: contextMenu.defaultPrevented,
+    };
   });
-  assert.equal(controls.keyboardBlocked, false, 'normal browser keyboard shortcuts remain available');
+  assert.deepEqual(controls.blockedShortcuts, [true, true, true], 'Ctrl+C, Ctrl+V, and Ctrl+X are blocked while signed in');
+  assert.deepEqual(controls.clipboardEvents, [true, true, true], 'copy, cut, and paste events are blocked');
+  assert.equal(controls.copyButtonBlocked, true, 'lesson code copy buttons are blocked');
+  assert.equal(controls.browserShortcutBlocked, false, 'unrelated browser keyboard shortcuts remain available');
   assert.equal(controls.contextMenuBlocked, false, 'normal context menus remain available');
   await page.evaluate((sub) => {
     localStorage.setItem(`tk_face_descriptor_v1_${sub}`, '[0.1,0.2]');
@@ -141,7 +172,7 @@ try {
   assert.equal(retained.snapshots, null);
   assert.equal(retained.override, null);
   assert.match(retained.draft, /keep this draft/);
-  console.log('FaceGuard browser check: fabricated override rejected; synthetic enrollment/restart and retryable camera failure work; signed override passes; mobile layout, contrast, keyboard/context menu, optional fullscreen, and shared-device cleanup pass.');
+  console.log('FaceGuard browser check: fabricated override rejected; synthetic enrollment/restart and retryable camera failure work; signed override passes; clipboard shortcuts/code-copy buttons are blocked while browser controls, mobile layout, contrast, and shared-device cleanup pass.');
 } finally {
   await browser.close();
 }

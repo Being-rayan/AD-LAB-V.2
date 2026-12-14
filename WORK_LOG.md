@@ -3,6 +3,13 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-14 — Restore signed-in clipboard restrictions
+
+- **Request:** Restore the professor's no-copy/paste rule as a key lab feature.
+- **Changed:** Added a signed-in clipboard guard for Ctrl/Cmd+C, V, and X; clipboard events; common insert/delete clipboard shortcuts; and TutorialKit lesson copy buttons. Updated the lab docs and browser checks. Sign-in remains usable before authentication; unrelated browser shortcuts, context menus, and normal typing remain available.
+- **Resolution:** Students are prompted to type code while signed in. The guard does not affect grades and does not claim to prevent OS-level or external-tool copying.
+- **Checks:** `npm run test:security` (12 checks), `npm run test:faceguard-browser`, and `npm run build` passed. The browser test verified the signed-in clipboard restrictions and that unrelated shortcuts and context menus still work. `git diff --check` passed.
+
 ## 2026-12-14 — Local practice launch
 
 - **Request:** Run the project and open it in Chrome.

@@ -53,6 +53,7 @@ src/
   content/tutorial/        Lesson content (parts → chapters → lessons), see §3
   components/
     GoogleAuthBar.tsx      Login screen, top-bar auth UI, dummy login, Exit button
+    AntiCheatGuard.tsx     Signed-in clipboard restriction for keyboard shortcuts, clipboard events, and lesson code-copy buttons
     FaceGuard.tsx          Client-side face enrollment/monitoring, screen-guard overlay + re-verification, instructor override UI
     InternetOffCheck.tsx   Bounded internet-off spot checks during eligible coding sessions (§6)
     ExerciseGate.tsx       Per-lesson exercise evaluation UI + draft autosave/restore + skip (−0.2)
@@ -163,7 +164,8 @@ Two modes, selected by `PUBLIC_LAB_MODE` (see §9 for variables). Assessed mode 
 - **Instructor archive cleanup:** a submitted PDF may contain face evidence. The configured Drive archive retains reports for 180 days by default (`DRIVE_RETENTION_DAYS`), after which the instructor runs `npm run archives:prune` quarterly to preview candidates and `npm run archives:prune -- --apply` to move validated Lab 2 reports to Drive Trash. The script checks the lab, student, folder, filename, and age before each move. Google Drive Trash follows the account's own purge policy.
 - **Offline checks:** checks run only on eligible lessons after the document and visible editor are ready, at least eight trusted editor input events were recorded in the last minute, the page is visible, and FaceGuard/phone-model loading is settled (or FaceGuard is disabled/overridden). If FaceGuard is enabled but has not initialized, checks wait. The request to turn Wi-Fi off expires after two minutes. The offline window lasts 90 seconds. Restore waits up to five minutes, then offers at most two two-minute retries and a **Continue offline and save** choice. Drafts are flushed before an interrupted navigation is blocked or released. A failed or abandoned check is not counted or scored.
 - **Typing observations:** an editor-input-rate change is weak client-side context, not proof of outside help. Any recorded observation is labeled uncertain in the PDF, shown in a neutral color, and never changes marks. Camera, pose, and phone signals never cause automatic mark deductions.
-- **Normal browser and accessibility controls:** normal typing, copy/paste, undo, browser shortcuts, context menus, zoom, keyboard navigation, tab/window switching, and exiting fullscreen remain available. The app does not claim to block operating-system screenshots. Fullscreen is optional, never entered automatically, and the top bar provides explicit enter/exit controls. FaceGuard notices and recovery dialogs use named, keyboard-operable controls.
+- **Clipboard restriction:** while signed in, Ctrl/Cmd+C, Ctrl/Cmd+V, Ctrl/Cmd+X, Ctrl+Insert, Shift+Insert, Shift+Delete, copy/cut/paste events, and lesson “Copy to clipboard” buttons are blocked. A brief accessible notice tells students to type code. This does not affect sign-in fields before login and never changes marks.
+- **Normal browser and accessibility controls:** plain typing, undo/redo, unrelated browser shortcuts, context menus, zoom, keyboard navigation, tab/window switching, and exiting fullscreen remain available. The app does not claim to block operating-system screenshots or clipboard access through external tools. Fullscreen is optional, never entered automatically, and the top bar provides explicit enter/exit controls. FaceGuard notices and recovery dialogs use named, keyboard-operable controls.
 
 ---
 ## 7. Exercises and grading

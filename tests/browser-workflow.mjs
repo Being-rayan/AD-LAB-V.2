@@ -60,16 +60,19 @@ try {
   await page.goto(first);
   await signIn();
   const controls = await page.evaluate(() => {
-    const target = document.body;
-    const keyboard = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
+    const copy = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
+    const browser = new KeyboardEvent('keydown', { key: 'r', ctrlKey: true, bubbles: true, cancelable: true });
     const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    target.dispatchEvent(keyboard);
-    target.dispatchEvent(menu);
+    document.body.dispatchEvent(copy);
+    document.body.dispatchEvent(browser);
+    document.body.dispatchEvent(menu);
     const nav = document.querySelector('nav');
-    return { keyboardBlocked: keyboard.defaultPrevented, contextMenuBlocked: menu.defaultPrevented,
+    return { copyBlocked: copy.defaultPrevented, browserShortcutBlocked: browser.defaultPrevented,
+      contextMenuBlocked: menu.defaultPrevented,
       headerWidth: nav?.clientWidth || 0, headerScrollWidth: nav?.scrollWidth || 0 };
   });
-  assert.equal(controls.keyboardBlocked, false);
+  assert.equal(controls.copyBlocked, true);
+  assert.equal(controls.browserShortcutBlocked, false);
   assert.equal(controls.contextMenuBlocked, false);
   assert.ok(controls.headerScrollWidth <= controls.headerWidth, `header overflows at desktop: ${JSON.stringify(controls)}`);
   await page.setViewportSize({ width: 390, height: 844 });
