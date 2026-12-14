@@ -73,6 +73,16 @@ Update policy text, `README.md`, `AGENTS.md`, audit status, and a dated `WORK_LO
 
 Starting from the merged Phase 4, resolve audit finding 29 and perform a complete release pass across all preceding phases. This is an implementation and verification phase, not a report-only pass.
 
+**Phase 5 execution status (14 December 2026):** local build, automated
+regressions, 19 route checks, synthetic browser journey, mobile/desktop layout
+checks, and starter-template dependency audit have been run. Compatible
+dependency updates are applied. The Linux Sparticuz Chromium launcher passed
+under WSL. The app's root dependency audit is still not clean because the
+current TutorialKit release only supports Astro 4; that framework/adapter
+migration remains open. Real Google, physical camera, deployed Vercel function,
+and live Drive checks were unavailable; see `AUDIT_REPORT.md` and `WORK_LOG.md`
+for the exact limits.
+
 1. Re-run the dependency audit, review each applicable advisory, and upgrade compatible packages without breaking Astro/TutorialKit, the two tfjs versions, FaceGuard lazy loading, WebContainer isolation, PDFKit fonts, or the Vercel adapter. Align Playwright with the serverless Chromium executable and prove the deployed-function launch path works. Replace the Node-runtime patch only if a verified adapter upgrade makes it unnecessary.
 2. Build an in-repository regression suite for the high-risk paths fixed in Phases 1–4: identity/token purpose, sandbox and grader network isolation, attempt/skip accounting, starter/wrong/correct exercise answers, drafts, grade snapshot binding, idempotent Drive/PDF recovery, FaceGuard override/retry, and PDF pagination. Keep tests meaningful and avoid copied implementation logic or shipped solutions.
 3. Run the full build, relevant automated checks, all 19 lesson routes, the zero-solution-artifact check, desktop/mobile human-view review, and an end-to-end synthetic student journey: sign in → lesson → save/rejoin → evaluate/skip → calculator grade → PDF/archive → safe retrieval → final cleanup. Confirm the final score and evidence match the recorded attempt/skip history and the exact graded source.

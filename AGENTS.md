@@ -34,7 +34,7 @@ checks were run, say so. Keep entries short and factual.
 | UI islands | React components hydrated with `client:load` inside MDX lessons |
 | Styling | UnoCSS (`uno.config.ts`) + Tailwind-style utility classes |
 | Auth | Google Identity Services (real) or a dummy email/name/roll-number flow (demo); HMAC-signed session tokens (`src/lib/server-crypto.ts`) |
-| Server grading | Playwright (headless Chromium) for project grading; PDFKit for watermarked PDF reports |
+| Server grading | Playwright 1.65.0 + matching Playwright Core; Chromium 158 via `@sparticuz/chromium` 158.0.1 on Vercel; PDFKit for watermarked PDF reports |
 | Deploy | Vercel (see `vercel.json`); env vars in `.env` locally / Vercel dashboard in production |
 
 ### Runtime flow
@@ -123,7 +123,7 @@ Lessons live in `src/content/tutorial/` as parts → chapters → lessons (`cont
 
 ## 5. Authentication
 
-Two modes, selected by `PUBLIC_LAB_MODE` (see §9 for variables). Assessed mode is the default and requires an approved hosted domain and server-side roster. Practice mode alone permits unverified dummy sign-in.
+Two modes, selected by `PUBLIC_LAB_MODE` (see §9 for variables). The server defaults to assessed mode when this variable is unset and requires an approved hosted domain and server-side roster. The checked-in `.env.example` explicitly selects practice for local development; practice mode alone permits unverified dummy sign-in.
 
 ### Real Google sign-in (preferred)
 
@@ -147,10 +147,11 @@ Two modes, selected by `PUBLIC_LAB_MODE` (see §9 for variables). Assessed mode 
 
 ### Phase 1 security boundaries
 
-- Assessed mode is the default. `PUBLIC_LAB_MODE=practice` explicitly permits the demo flow when its separate dummy flag is enabled. Assessed Google login needs an exact hosted-domain allowlist and a roster entry keyed by Google's verified `sub`; the profile API cannot edit assessed identity. Old session tokens lacking purpose/mode are cleared client-side on re-login.
+- Assessed mode is the server default when `PUBLIC_LAB_MODE` is absent. `PUBLIC_LAB_MODE=practice` explicitly permits the demo flow when its separate dummy flag is enabled. Assessed Google login needs an exact hosted-domain allowlist and a roster entry keyed by Google's verified `sub`; the profile API cannot edit assessed identity. Old session tokens lacking purpose/mode are cleared client-side on re-login.
 - Server tokens have a required `purpose`, `iat`, and `exp`. API routes request the expected purpose and validate the payload shape. Assessed sessions cannot be reused across a mode change.
 - The project grader permits only its own local GET project assets, blocks external/internal browser requests and WebSockets, and closes both browser and temporary server on failure. Grading has a 35-second deadline. PDF rendering blocks browser network requests and has a 30-page/50-second cap. The request/body limits and work limiter in `api-guard.ts` are per function instance. Assessed deployments need shared platform rate limiting as well.
 - Production signing rejects missing, short, and example `AUTH_SECRET` values. `vercel.json` applies same-origin framing headers alongside WebContainer isolation headers.
+- **Dependency release pins:** Playwright and `playwright-core` are both exact `1.65.0` (Playwright targets Chromium 158); Vercel uses exact `@sparticuz/chromium` `158.0.1`. A regression check compares their Chromium major versions. Astro remains on 4.x because TutorialKit 1.6.0 declares Astro `^4.15.0`; the root audit still reports unresolved Astro/Vite/TutorialKit chain advisories. See `AUDIT_REPORT.md`; do not treat the root dependency audit as clean or force a framework-major upgrade without migrating and retesting TutorialKit/WebContainer.
 
 ---
 
@@ -275,7 +276,7 @@ Moved to **LESSONS.md** ("Adding a lab exercise / project"). Model: `CalculatorG
 
 ## 12. Conventions and do-not-break rules
 
-- **Never ship solutions:** no `_solution/` folders in `src/content/`, no answer code in `_files/`, no solution strings in client bundles. Check `.vercel/output/static` for any `*solution*` files → must be empty.
+- **Never ship solutions:** no `_solution/` folders in `src/content/`, no answer code in `_files/`, no solution strings in client bundles. Run `npm run test:build-output`; `.vercel/output` must contain zero filenames or folders matching `*solution*`.
 - **Never collect passwords.** Real auth happens on Google’s domain; dummy login collects email + name + roll number only. No password fields, no credential storage.
 - **Roll number is required identity data.** It is collected at login (practice dummy), via the profile step (practice Google), or from the approved roster (assessed Google), stored in the signed session (`rollNo`), and printed in the PDF + watermark. Never trust a client-sent roll number for the PDF — read it from the verified session payload.
 - **Scoring rules come from `SCORING` in `src/lib/lab-config.ts`:** client notices and server calculations share 3 free lesson attempts, 5 free project attempts, −0.1 per extra attempt, −0.2 per skipped lesson, and −2.0 for a skipped project. Assessed attempts and skips are server-recorded; the raw score is computed server-side.
@@ -308,14 +309,18 @@ The **engine** is reusable as-is; the **content pack** and **project module** ch
 
 ```bash
 npm run dev        # local dev (http://localhost:4321)
-npm run build      # astro check + production build → dist/
+npm run build      # astro check + Vercel production output → .vercel/output
+npm run test:regression
+npm run test:build-output
 ```
 
 Before declaring any change done:
 
 - [ ] `npm run build` exits 0 (type-check clean).
-- [ ] New/moved lesson URLs return HTTP 200; old URLs (if moved) return 404.
-- [ ] No `*solution*` files appear under `.vercel/output/static`.
+- [ ] `npm run test:regression` passes the security, FaceGuard policy, lesson behavior, submission recovery, PDF rendering, and dependency compatibility checks.
+- [ ] On Linux or WSL, `npm run test:serverless-chromium` launches the production `VERCEL=1` Chromium path and renders a page; Windows skips this Linux-binary check.
+- [ ] `npm run test:build-output` confirms all 19 built lesson pages, no solution-named build artifacts, and the Node 24 Vercel function runtime. With a practice server running on port 4322, `npm run test:routes` confirms all lesson URLs return HTTP 200.
+- [ ] With a test-only practice server on port 4322, `npm run test:browser-workflow` checks refresh, Exit/re-login, rapid evaluation, final-project drafts, PDF retrieval, and explicit cleanup. `npm run test:faceguard-browser` checks synthetic camera/model retry and layout; neither opens a physical camera.
 - [ ] Dummy login works end-to-end when enabled: email + name + roll number → confirmation (shows roll no) → signed in with `rollNo` in the session; fullscreen is optional; progress/draft survive Exit + re-login. Assessed Google flow uses the approved roster; practice Google flow uses the profile step.
 - [ ] FaceGuard (when enabled): consent precedes camera access; a failed new enrollment can restart; returning students cannot replace an existing faceprint; fake overrides fail, valid server-signed overrides verify, and transient camera/model failures can retry; `PUBLIC_FACE_GUARD=false` fully disables it. `npm run test:faceguard-browser` checks a synthetic no-face canvas stream, camera error/retry, enrollment restart, and signed override without opening a physical camera. `npm run test:security` covers synthetic model failures. Real face-match/phone-detection accuracy needs a separate consented camera test and is not established by these tests.
 - [ ] FaceGuard and offline observations: evidence is capped at eight; biometric signals and uncertain typing observations are for instructor review and never change marks; `LAB_REPORT_TITLE` reflects in PDF heading + metadata; timestamps display in IST (Asia/Kolkata); face caption strip shows name, score, and verification hash.
@@ -324,4 +329,4 @@ Before declaring any change done:
 - [ ] Project flow (if touched): grading applies attempts + skip penalties (final = raw − attempts − skip), report POST rejects scores below 5/5 without a project skip and mismatched source/scoring state, long evidence paginates, archive retries return the same PDF, and only **Finish and clear this device** wipes local work.
 - [ ] `.env.example` updated for any new env var; README updated for user-visible behavior changes.
 
-Deploy: push to the connected Git repo; Vercel builds with `npm run build` using the `@astrojs/vercel/serverless` adapter (Build Output API in `.vercel/output`; function `maxDuration: 60` configured in `astro.config.ts`, memory scales via Fluid Compute). `vercel.json` keeps the framework, COOP/COEP isolation, and same-origin framing policy — do **not** re-add `buildCommand`/`outputDirectory`/`functions` pointing at a Node entry file. Server grading/PDF launch Chromium via `src/lib/chromium-launch.ts`: local Playwright Chromium in dev, `playwright-core` + `@sparticuz/chromium@131` (paired with a newer installed Playwright version; verify compatibility on the deployed function) when `VERCEL` is set; pdfkit standard fonts are registered via `registerStdFonts()` in `pdf-report.ts` because the bundled pdfkit cannot read its package directory (do not remove). Node is pinned to **24.x** via `engines.node` + `packageManager` (npm 11) in `package.json` and `.nvmrc` = `v24` (the adapter derives the function runtime from the build Node). Also set Vercel Project Settings > Node.js Version to 24.x: a dashboard pin to 18 overrides the repo and fails the build (Node 18 images are removed). The Astro 4 `@astrojs/vercel` v7 adapter does not know Node 24 (`getRuntime()` falls back to `nodejs18.x` in `_render.func/.vc-config.json`, which Vercel rejects as an invalid runtime); `scripts/fix-vercel-runtime.mjs` runs at the end of `npm run build` and rewrites it to the build Node's runtime (`nodejs24.x`) — do not remove it unless the adapter/Astro is upgraded. Local preview of the production function: `npx vercel dev`, or run the built handler as smoke-tested during migration. Set `AUTH_SECRET` (required), `PUBLIC_GOOGLE_CLIENT_ID`, `ORG_ALLOWED_HOSTED_DOMAINS`, and `ORG_STUDENT_ROSTER_JSON` for assessed mode. Dummy login requires `PUBLIC_LAB_MODE=practice` and `PUBLIC_ALLOW_DUMMY_LOGIN=true`. Set `INSTRUCTOR_OVERRIDE_PIN` for FaceGuard override, and add the production origin to the Google OAuth client. `PUBLIC_FACE_GUARD` is read at build time — toggling it needs a rebuild/redeploy. FaceGuard monitoring itself runs on student devices, so Vercel load stays at static-asset + grading/PDF levels even for a full class.
+Deploy: push to the connected Git repo; Vercel builds with `npm run build` using the `@astrojs/vercel/serverless` adapter (Build Output API in `.vercel/output`; function `maxDuration: 60` configured in `astro.config.ts`, memory scales via Fluid Compute). `vercel.json` keeps the framework, COOP/COEP isolation, and same-origin framing policy — do **not** re-add `buildCommand`/`outputDirectory`/`functions` pointing at a Node entry file. Server grading/PDF launch Chromium via `src/lib/chromium-launch.ts`: local Playwright Chromium in dev, `playwright-core@1.65.0` + `@sparticuz/chromium@158.0.1` on Vercel (both target Chromium 158); `tests/dependency-compat.test.mjs` guards the pairing. PDFKit standard fonts are registered via `registerStdFonts()` in `pdf-report.ts` because the bundled pdfkit cannot read its package directory (do not remove). Node is pinned to **24.x** via `engines.node` + `packageManager` (npm 11) in `package.json` and `.nvmrc` = `v24`. The Astro 4 `@astrojs/vercel` v7 adapter does not know Node 24 (`getRuntime()` falls back to `nodejs18.x` in `_render.func/.vc-config.json`); `scripts/fix-vercel-runtime.mjs` rewrites it to `nodejs24.x` — do not remove it unless a verified adapter upgrade makes it unnecessary. `.vercel/output` is locally checked after build; the actual Vercel function still needs a deployed smoke test. Set Vercel Project Settings > Node.js Version to 24.x, `AUTH_SECRET`, `PUBLIC_GOOGLE_CLIENT_ID`, `ORG_ALLOWED_HOSTED_DOMAINS`, and `ORG_STUDENT_ROSTER_JSON` for assessed mode. Dummy login requires `PUBLIC_LAB_MODE=practice` and `PUBLIC_ALLOW_DUMMY_LOGIN=true`. Set `INSTRUCTOR_OVERRIDE_PIN` for FaceGuard override, and add the production origin to the Google OAuth client. `PUBLIC_FACE_GUARD` is read at build time — toggling it needs a rebuild/redeploy. FaceGuard monitoring itself runs on student devices, so Vercel load stays at static-asset + grading/PDF levels even for a full class. The app's root `npm audit` is not clean; see the audited residuals in `AUDIT_REPORT.md` before assessed production.

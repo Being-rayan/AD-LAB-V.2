@@ -10,22 +10,27 @@
     "preview": "astro preview",
     "start": "astro dev",
     "test:security": "node --experimental-strip-types --test tests/security.test.mjs tests/faceguard.test.mjs",
+    "test:regression": "node --experimental-strip-types --test tests/security.test.mjs tests/faceguard.test.mjs tests/workflow.test.mjs tests/submission.test.mjs tests/report-render.test.mjs tests/dependency-compat.test.mjs tests/serverless-chromium.test.mjs",
+    "test:serverless-chromium": "node --experimental-strip-types --test tests/serverless-chromium.test.mjs",
+    "test:build-output": "node --experimental-strip-types scripts/check-build-output.mjs",
+    "test:routes": "node --experimental-strip-types scripts/smoke-lessons.mjs",
+    "test:browser-workflow": "node tests/browser-workflow.mjs",
     "test:faceguard-browser": "node tests/faceguard-browser.mjs",
     "archives:prune": "node --env-file-if-exists=.env --experimental-strip-types scripts/prune-expired-archives.mjs"
   },
   "dependencies": {
     "@astrojs/vercel": "^7.8.2",
-    "@sparticuz/chromium": "^131.0.1",
+    "@sparticuz/chromium": "158.0.1",
     "@tensorflow-models/coco-ssd": "2.2.2",
     "@tensorflow/tfjs-backend-cpu": "3.21.0",
     "@tensorflow/tfjs-converter": "^3.21.0",
     "@tensorflow/tfjs-core": "^3.21.0",
     "@tutorialkit/react": "1.6.0",
     "face-api.js": "^0.22.2",
-    "google-auth-library": "^9.15.1",
+    "google-auth-library": "11.4.0",
     "pdfkit": "^0.21.0",
-    "playwright": "^1.49.1",
-    "playwright-core": "^1.49.1",
+    "playwright": "1.65.0",
+    "playwright-core": "1.65.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -46,5 +51,9 @@
     "node": "24.x",
     "npm": ">=11"
   },
-  "packageManager": "npm@11.21.3"
+  "packageManager": "npm@11.21.3",
+  "overrides": {
+    "sharp": "0.35.6",
+    "node-fetch@^2.0.0": "2.7.0"
+  }
 }

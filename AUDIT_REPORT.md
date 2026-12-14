@@ -8,6 +8,49 @@ below as current. Tests used isolated browser profiles,
 synthetic students, local reports, and mocked external services where stated.
 No production account, submission, or instructor Drive folder was changed.
 
+The original findings and initial test table below preserve the 13 December
+2026 baseline. Phase updates record subsequent fixes; the Phase 5 section below
+is the current release check and dependency status.
+
+## Phase 5 final update — 14 December 2026
+
+| Area | Current status and evidence |
+|---|---|
+| Finding 29 — dependencies | Partially resolved after compatibility review. Root `npm audit` now reports 20 affected package entries (1 critical, 8 high, 11 moderate, 0 low); production dependencies report 16 (1 critical, 7 high, 8 moderate). Compatible updates are listed below. The Astro 4/TutorialKit/Vercel/Vite/Zod chain still has critical/high advisories; do not describe the application audit as clean. |
+| Playwright/serverless Chromium | Pinned `playwright` and `playwright-core` to 1.65.0 and `@sparticuz/chromium` to 158.0.1. The dependency test checks the browser-major pairing; a Linux test launched Chromium through the production `VERCEL=1` code path under WSL and verified page rendering. A deployed Vercel function was not tested because the Vercel connection requires reauthentication. |
+| Other dependency changes | Upgraded `google-auth-library` to 11.4.0; pinned the compatible `sharp` 0.35.6 and node-fetch 2.7.0 overrides; upgraded the standalone WebContainer starter to Vite 6.4.6. The starter's own `npm audit` reports zero vulnerabilities and `npm run build` passes. Root `npm audit fix --dry-run` proposes no safe in-range changes. |
+| Regression suite | On Windows, `npm run test:regression`: 27 passed, 0 failed, 1 Linux-only launch test skipped. That launch test separately passed under WSL Linux. Coverage includes approved identity/token checks, blocked network requests and browser-launch cleanup, wrong/correct async exercises, durable ledger rules, source/state mismatch, retries/collisions/archive retrieval, calculator edge cases, FaceGuard retry policy, and a paginated real PDF render. |
+| Build and routes | `npm run build` passed with 0 Astro errors, 0 Astro warnings, and 24 lesson-starter hints. The build emitted known Vite chunk warnings; the adapter stamped Node 18 then `scripts/fix-vercel-runtime.mjs` corrected the generated function to Node 24. `npm run test:build-output` confirmed all 19 built lesson pages, no solution-named artifacts, and `nodejs24.x`. `npm run test:routes` returned HTTP 200 for all 19 routes on the local practice server. |
+| Synthetic browser journey | `npm run test:browser-workflow` passed sign-in, save/rejoin, Exit/re-login, rapid evaluation, final project draft restoration, mocked report download and archived retrieval, and explicit local cleanup. At 1440px and 390px, the test checked header overflow, Next Lesson contrast, browser controls, and keyboard behavior. `npm run test:faceguard-browser` passed with synthetic media. Drive and grader/report endpoints were mocked in the UI journey; separate local Chrome tests exercised grading and PDF rendering. |
+| Live integrations | Not tested. Real organization Google sign-in needs the organization's OAuth client, domain allowlist, and roster. Physical-camera accuracy needs a consented real device. Vercel requires reconnecting its app integration and a preview deployment. Live Drive retrieval/cleanup needs the configured instructor service account and folder; only mocked Drive/Supabase services and dry-run cleanup tests ran. No production data was touched. |
+
+### Dependency decision and remaining risk
+
+The Astro 4 dependency graph cannot be cleanly upgraded in place: installed
+`@tutorialkit/astro@1.6.0` requires Astro `^4.15.0`, while the compatible
+security fixes for the critical Astro advisory and the Vercel adapter require
+a coordinated Astro 7 / adapter 12 migration. Forcing that major change would
+violate TutorialKit's declared peer range and risks the lesson engine,
+WebContainer, and Vercel output. The Astro 4 app audit therefore remains open
+at finding 29 until that migration is implemented and retested.
+
+Safe compatible changes in this phase:
+
+- `playwright` and `playwright-core`: exact `1.65.0`; `@sparticuz/chromium`:
+  exact `158.0.1` (matching Chromium major 158).
+- `google-auth-library`: exact `11.4.0` (removes the vulnerable older gaxios/uuid
+  chain).
+- Root overrides: `sharp` `0.35.6` and only `node-fetch@^2.0.0` `2.7.0`; the
+  Vite build and security/workflow suite pass with these pins.
+- `src/templates/default`: Vite exact `6.4.6`; its independent lockfile audit
+  reports zero vulnerabilities and its production build passes.
+
+The root audit still flags `astro` (critical); TutorialKit runtime/packages,
+`tar`, `vite`, `zod`, and `zod-to-ts` (high); plus the connected Astro, UnoCSS,
+Vercel and build-tool chain (moderate). The framework migration is required to
+remove those blockers. Per-function rate limits also still need shared hosting
+configuration before assessed concurrency can be treated as deployment-wide.
+
 ## Phase 3 update — 14 December 2026
 
 The descriptions below remain the baseline audit. Findings 7, 8, 10, 14–18,
@@ -80,11 +123,9 @@ The original finding descriptions below remain as the baseline audit evidence.
 | 27 — temporary-server leak | Implemented locally | A forced Chromium launch failure leaves no HTTP server open in the regression test. |
 | 28 — third-party framing | Configured; deployment pending | `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'` are in `vercel.json`; verify response headers after deployment. |
 
-Dependency triage: `npm audit` still reports 26 affected entries (1 critical,
-10 high, 13 moderate, 2 low). The audit reports no compatible automatic fix
-for Astro and the high-severity TutorialKit chain; the Vercel adapter's
-suggested fix is a major-version change. Phase 5 must upgrade and retest
-these packages together. No dependency version was changed in Phase 1.
+At the Phase 1 checkpoint, `npm audit` reported 26 affected entries (1
+critical, 10 high, 13 moderate, 2 low). Phase 5 applied the compatible changes
+and recalculated the audit; current results appear in the Phase 5 section.
 
 Urgent packages are `astro` (critical, including auth/XSS advisories),
 `@tutorialkit/astro`, `@tutorialkit/react`, `@tutorialkit/runtime`,
@@ -550,6 +591,10 @@ Other security headers should be checked against Google and WebContainer needs.
 
 ### 29. Installed dependencies have published security advisories — review required
 
+**Current status: partially resolved.** Phase 5 updated compatible packages,
+but the root audit remains nonzero and still includes one critical and eight
+high-severity entries. See the Phase 5 dependency table and migration blocker.
+
 The current dependency audit reports twenty-six affected package entries.\
 Their highest severities are one critical and ten high.\
 It also reports thirteen moderate and two low entries.\
@@ -645,22 +690,24 @@ observed, and distinguish simulated-service tests from live integrations.
 
 ## Dependency audit detail
 
-`npm audit --json`: 26 affected entries: critical 1, high 10, moderate 13,
-low 2. Transitive entries can share an underlying advisory. These are advisory
-severities, not individual application exploit ratings.
+Initial baseline `npm audit --json`: 26 affected entries: critical 1, high 10,
+moderate 13, low 2. After Phase 5, the root audit reports 20 entries (critical
+1, high 8, moderate 11, low 0); the production-only audit reports 16 entries
+(critical 1, high 7, moderate 8, low 0). Transitive entries can share an
+underlying advisory. These are advisory severities, not individual application
+exploit ratings.
 
 | Severity | Affected package entries |
 |---|---|
 | Critical | `astro` |
-| High | `@tutorialkit/astro`, `@tutorialkit/react`, `@tutorialkit/runtime`, `@tutorialkit/types`, `node-fetch`, `sharp`, `tar`, `vite`, `zod`, `zod-to-ts` |
-| Moderate | `@astrojs/mdx`, `@astrojs/react`, `@astrojs/vercel`, `@tutorialkit/theme`, `@unocss/astro`, `@unocss/vite`, `@vercel/nft`, `astro-expressive-code`, `esbuild`, `gaxios`, `glob`, `unocss`, `uuid` |
-| Low | `@tensorflow/tfjs-core`, `face-api.js` |
+| High | `@tutorialkit/astro`, `@tutorialkit/react`, `@tutorialkit/runtime`, `@tutorialkit/types`, `tar`, `vite`, `zod`, `zod-to-ts` |
+| Moderate | `@astrojs/mdx`, `@astrojs/react`, `@astrojs/vercel`, `@tutorialkit/theme`, `@unocss/astro`, `@unocss/vite`, `@vercel/nft`, `astro-expressive-code`, `esbuild`, `glob`, `unocss` |
+| Low | None in the current root audit |
 
-An additional compatibility check is needed before any upgrades: the installed
-Playwright version is 1.66.0 while the serverless Chromium package is 131.0.1.
-The repository's note claims an older 1.49 pairing, but its caret version range
-does not enforce that pairing. This is a compatibility risk, not a reproduced
-production browser failure.
+The initial audit found Playwright 1.66.0 paired with Sparticuz Chromium
+131.0.1. Phase 5 replaces that mismatch with the pinned Chromium 158 pair and
+adds version-compatibility and real Linux launch regression checks. The actual
+deployed Vercel function still needs a preview launch check.
 
 ## External references checked
 

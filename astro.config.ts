@@ -57,7 +57,7 @@ export default defineConfig({
         '@tensorflow/tfjs-backend-cpu',
       ],
     },
-    // NO manualChunks for tfjs (verified empirically): any manualChunks
+    // Do not add manualChunks for tfjs (verified empirically): any manualChunks
     // grouping of the tfjs 3.21 stack makes Rollup side-effect-import that
     // chunk from the FaceGuard entry header (`import "./phone-ml.js"`),
     // loading tfjs 3.21 EAGERLY at island init. tfjs shares a global
@@ -77,8 +77,8 @@ export default defineConfig({
       // face-api.js needs its nested tfjs-core 1.7.0 (it calls
       // Tensor.toFloat(), removed in 3.x — a single 3.21 core breaks face
       // detection in prod: "c.toFloat is not a function"); COCO-SSD needs
-      // 3.21.0. The two coexist via separate manualChunks (below) plus
-      // deferred COCO-SSD loading in FaceGuard (phone model loads only
+      // 3.21.0. The two coexist through natural chunking plus deferred
+      // COCO-SSD loading in FaceGuard (phone model loads only
       // after enrollment, once face-api's backend is initialized — tfjs
       // shares a global backend registry across copies, and importing
       // tfjs 3.21 first cross-wires face-api's 1.7 engine).

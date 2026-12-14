@@ -33,15 +33,28 @@ See [`.env.example`](.env.example) for the full variables and setup notes. Never
 
 ```bash
 npm run build
-npm run test:security
-node --test tests/workflow.test.mjs
-node --experimental-strip-types --test tests/submission.test.mjs
-node --test tests/report-render.test.mjs
+npm run test:regression
+npm run test:build-output
 ```
 
-The command runs Astro checks, builds the site and API routes, then corrects the Vercel function runtime to Node 24. Build output is generated under `.vercel/output`. The root `package-lock.json` pins application dependencies; `src/templates/default/package-lock.json` belongs to the starter WebContainer project. Both are part of the repository.
+The build runs Astro checks, builds the site and API routes, then corrects the Vercel function runtime to Node 24. `test:regression` covers auth/token boundaries, grader isolation, FaceGuard policy, lesson behavior, submission retries/retrieval, PDF grading/rendering, and dependency compatibility. `test:build-output` verifies all 19 built routes, zero solution-named artifacts, and the Node 24 function config. On Linux or WSL, `npm run test:serverless-chromium` launches the production Vercel Chromium path; Windows skips that Linux-binary test. The root `package-lock.json` pins app dependencies; `src/templates/default/package-lock.json` pins the starter WebContainer project. Both are part of the repository.
 
-Security checks cover roster matching, token purposes, request limits, grader network policy, and browser-launch cleanup. Workflow checks cover wrong and correct Promise, async, Fetch, and external-script answers plus the server ledger adapter. Submission checks cover score/source/state enforcement, expired grades, retries, collisions, and archive retrieval; browser rendering checks reject `Infinity` and exercise report pagination. Run `node tests/browser-workflow.mjs` with a local practice server at `http://127.0.0.1:4322` to check refresh, Exit/re-login, rapid evaluation, project drafts, and explicit cleanup. Per-instance request limits need a shared platform rate limit across all serverless instances. Grading is capped at 35 seconds; PDF rendering is capped at 30 pages and 50 seconds.
+For HTTP and browser checks, start a practice server on port 4322 with test-only values in one terminal:
+
+```powershell
+$env:PUBLIC_LAB_MODE='practice'
+$env:PUBLIC_ALLOW_DUMMY_LOGIN='true'
+$env:PUBLIC_FACE_GUARD='true'
+$env:AUTH_SECRET='practice-test-secret-at-least-32-characters-long'
+$env:INSTRUCTOR_OVERRIDE_PIN='test-only-pin'
+npm run dev -- --host 127.0.0.1 --port 4322
+```
+
+In another terminal, set `$env:LAB_TEST_OVERRIDE_PIN='test-only-pin'`, then run `npm run test:routes`, `npm run test:browser-workflow`, and `npm run test:faceguard-browser`. These use a synthetic camera stream and mocked submission/archive endpoints; they do not open a physical camera or contact real Drive. The journey checks save/rejoin, evaluation, final project drafts, PDF retrieval, and explicit local cleanup. The Playwright grading/PDF tests use local Chrome when installed and skip the browser-render cases if it is absent. Per-instance request limits still need a shared platform rate limit across serverless instances. Grading is capped at 35 seconds; PDF rendering is capped at 30 pages and 50 seconds.
+
+## Dependency status
+
+The WebContainer starter now uses Vite 6.4.6 and audits clean. The application pins Playwright 1.65.0 with serverless Chromium 158.0.1, upgrades Google auth, and applies tested `sharp` and `node-fetch` compatibility overrides. The root `npm audit` still reports critical/high/moderate entries in the Astro 4, Vercel adapter, Vite, TutorialKit, and Zod dependency chain. TutorialKit 1.6.0 requires Astro 4.x, while current Astro fixes require a coordinated framework migration. Do not treat the application audit as clean; see [AUDIT_REPORT.md](AUDIT_REPORT.md) for exact remaining advisories and blockers.
 
 `npm run test:security` also checks synthetic FaceGuard model failures, override validation, evidence retention, and offline readiness. For UI checks, start a practice server on port 4322 with `PUBLIC_LAB_MODE=practice`, `PUBLIC_ALLOW_DUMMY_LOGIN=true`, `PUBLIC_FACE_GUARD=true`, and a test-only `INSTRUCTOR_OVERRIDE_PIN`; set the same test-only value in `LAB_TEST_OVERRIDE_PIN`, then run `npm run test:faceguard-browser`. That browser test uses a synthetic canvas stream and never opens a physical camera. It checks forged override rejection, a retryable camera failure, first-enrollment restart, mobile layout, contrast, signed-in clipboard blocking, availability of unrelated browser controls, and local face-data cleanup.
 
@@ -84,6 +97,6 @@ For architecture and verification rules, read [AGENTS.md](AGENTS.md). For lesson
 
 ## Deployment
 
-The app uses Astro 4 with the Vercel serverless adapter. Set the project Node version to 24.x and configure production environment variables before deploying. `PUBLIC_*` values are compiled into the client bundle, so changing them requires a new build. The build writes Vercel output through `astro.config.ts` and `scripts/fix-vercel-runtime.mjs`; `vercel.json` supplies WebContainer isolation headers.
+The app uses Astro 4 with the Vercel serverless adapter. Set the project Node version to 24.x and configure production environment variables before deploying. `.env.example` selects practice mode for local development; set `PUBLIC_LAB_MODE=assessed` and disable dummy login for a real deployment. `PUBLIC_*` values are compiled into the client bundle, so changing them requires a new build. The build writes Vercel output through `astro.config.ts` and `scripts/fix-vercel-runtime.mjs`; `vercel.json` supplies WebContainer isolation headers.
 
 Verify Google sign-in, camera behavior, Chromium grading, Drive upload, PDF retrieval, and mobile usability in the actual deployment before an assessed class. The automated tests use mocks for Drive/Supabase and do not replace that live check.

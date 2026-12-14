@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { chromium } from 'playwright';
 
 const base = process.env.LAB_TEST_URL || 'http://127.0.0.1:4322';
@@ -9,7 +12,9 @@ const browser = await chromium.launch({
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
   ...(existsSync(chromePath) ? { executablePath: chromePath } : {}),
 });
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+const page = await context.newPage();
+const downloadDirectory = await mkdtemp(path.join(os.tmpdir(), 'lab-browser-workflow-'));
 await page.addInitScript(() => {
   const media = navigator.mediaDevices;
   if (!media?.getUserMedia) return;
@@ -48,11 +53,14 @@ const finishFaceConsent = async () => {
   assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_face_override_v1_${sub}`) !== null, auth.user.sub), true);
 };
 const signIn = async () => {
-  await page.getByRole('button', { name: 'Sign in with Google' }).first().click();
+  await page.getByRole('dialog', { name: 'Login' })
+    .getByRole('button', { name: 'Sign in with Google' }).click();
+  await page.locator('#dummy-email').waitFor({ timeout: 10000 });
   await page.locator('#dummy-email').fill('workflow@example.com');
   await page.locator('#dummy-name').fill('Workflow Student');
   await page.locator('#dummy-roll').fill('TEST123');
   await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByText('Continue to Lab 2 with this account?', { exact: true }).waitFor({ timeout: 10000 });
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await finishFaceConsent();
 };
@@ -90,7 +98,7 @@ try {
   await page.getByRole('button', { name: 'Exit', exact: true }).click();
   await page.getByRole('button', { name: 'Exit and erase face data' }).click();
   await signIn();
-  await page.locator('.cm-content').first().waitFor();
+  await page.waitForFunction(() => document.querySelector('.cm-content')?.textContent?.includes('DRAFT_MARKER'), null, { timeout: 10000 });
   assert.match(await page.locator('.cm-content').first().innerText(), /DRAFT_MARKER/);
 
   const values = await page.getByText('Your personal exercise values').locator('..').locator('li').allTextContents();
@@ -155,20 +163,47 @@ try {
       score: 5, maxScore: 5, criteria: [], pageErrors: [], gradedAt: new Date().toISOString(),
       penalty: 0, skipPenalty: 0, totalPenalty: 0, finalScore: 5, attempts: {},
     }, gradeToken: 'browser-test-grade', ledgerAuthoritative: false }) }));
+  const archivedPdf = Buffer.from('%PDF-1.4\nSynthetic archived original\n');
+  let retrievalCount = 0;
   await page.route('**/api/generate-report', async (route) => {
-    if (route.request().method() !== 'POST') return route.continue();
+    const method = route.request().method();
+    if (method === 'HEAD') return route.fulfill({ status: 404 });
+    if (method === 'GET') {
+      retrievalCount++;
+      return route.fulfill({ status: 200, contentType: 'application/pdf',
+        headers: { 'X-Report-Archived': 'true' }, body: archivedPdf });
+    }
+    if (method !== 'POST') return route.continue();
     await route.fulfill({ status: 200, contentType: 'application/pdf',
-      headers: { 'X-Report-Archived': 'true' }, body: Buffer.from('%PDF-1.4\n') });
+      headers: { 'X-Report-Archived': 'true' }, body: archivedPdf });
   });
   await page.getByRole('button', { name: /Grade Calculator with Playwright/ }).click();
+  const submittedDownloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Submit and download PDF report' }).click();
+  const submittedDownload = await submittedDownloadPromise;
+  const submittedPdfPath = path.join(downloadDirectory, 'submitted-report.pdf');
+  await submittedDownload.saveAs(submittedPdfPath);
+  assert.deepEqual(await readFile(submittedPdfPath), archivedPdf);
   await page.getByRole('button', { name: 'Finish and clear this device' }).waitFor();
   assert.ok(await page.evaluate((sub) => localStorage.getItem(`tk_draft_v1_${sub}_calculator-js`), auth.user.sub));
+  assert.ok(await page.evaluate(() => localStorage.getItem('tk_google_auth_v1')),
+    'the report response must not clear the student session');
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download archived original' }).click();
+  const download = await downloadPromise;
+  const downloadedPdf = path.join(downloadDirectory, 'retrieved-report.pdf');
+  await download.saveAs(downloadedPdf);
+  assert.deepEqual(await readFile(downloadedPdf), archivedPdf);
+  assert.equal(retrievalCount, 1);
+  assert.ok(await page.evaluate((sub) => localStorage.getItem(`tk_draft_v1_${sub}_calculator-js`), auth.user.sub),
+    'retrieving the archived original must preserve work until explicit cleanup');
   await page.getByRole('button', { name: 'Finish and clear this device' }).click();
   await page.waitForFunction(() => !localStorage.getItem('tk_google_auth_v1'));
   assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_draft_v1_${sub}_calculator-js`), auth.user.sub), null);
   assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_project_grade_v1_${sub}`), auth.user.sub), null);
-  console.log('browser workflow: synthetic camera, forged override rejection, authorized override, normal keyboard/menu, 390px header, contrast, refresh, Exit/re-login, final drafts and cleanup passed');
+  console.log('browser workflow: synthetic camera, forged override rejection, authorized override, normal keyboard/menu, 390px header, contrast, refresh, Exit/re-login, rapid evaluation, isolation, final drafts, archived PDF retrieval and explicit cleanup passed');
 } finally {
+  await context.close();
   await browser.close();
+  await rm(downloadDirectory, { recursive: true, force: true });
 }
