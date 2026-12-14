@@ -1,11 +1,11 @@
 import type { APIRoute } from 'astro';
 import { gradeCalculatorWithPlaywright } from '../../lib/playwright-grader';
 import { getCalculatorProjectVariant } from '../../lib/variants';
-import { CURRICULUM_LESSONS } from '../../lib/curriculum';
 import { PROJECT_LESSON_ID, SCORING } from '../../lib/lab-config';
 import { checkSubmitted } from '../../lib/drive-upload';
 import { signPayload, verifySignedPayload, type AuthUser, type SignedGradePayload } from '../../lib/server-crypto';
 import { acquireWork, ApiLimitError, readJsonLimited } from '../../lib/api-guard';
+import { getAssessmentLedger, officialRecordsConfigured, OfficialRecordsUnavailable, recordAssessmentEvent } from '../../lib/official-records';
 
 export const prerender = false;
 
@@ -41,22 +41,30 @@ export const POST: APIRoute = async ({ request }) => {
     if (html.length > 100_000 || css.length > 100_000 || js.length > 100_000) {
       throw new ApiLimitError('Each project file must be at most 100,000 characters.', 413);
     }
-
-    // Attempt counts ("turns") per lesson, tracked client-side. Sanitize:
-    // keep only string keys with positive integer counts (cap each at 999).
-    // Penalty rule (lab-config SCORING): lessonFreeAttempts free per lesson,
-    // projectFreeAttempts for the project; penaltyPerExtraAttemptTenths per
-    // extra attempt, summed. Counts are client-reported (see
-    // AGENTS.md §7 limitation) — the raw project score stays server-trusted.
-    const attempts: Record<string, number> = {};
-    if (body?.attempts && typeof body.attempts === 'object') {
-      for (const [lessonId, raw] of Object.entries(body.attempts as Record<string, unknown>)) {
-        const n = Math.floor(Number(raw));
-        if (lessonId && Number.isFinite(n) && n > 0) {
-          attempts[String(lessonId).slice(0, 64)] = Math.min(n, 999);
-        }
-      }
+    const eventId = typeof body?.eventId === 'string' ? body.eventId : '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId)) {
+      throw new ApiLimitError('A valid grading event id is required.', 400);
     }
+    const skipRequested = body?.skipProject === true;
+    const ledgerAuthoritative = officialRecordsConfigured();
+    if (!ledgerAuthoritative && user.mode === 'assessed') {
+      throw new OfficialRecordsUnavailable('Official assessment storage is not configured.');
+    }
+    const priorLedger = ledgerAuthoritative
+      ? await getAssessmentLedger(user)
+      : { attempts: {} as Record<string, number>, skipped: [] as string[] };
+    if (priorLedger.skipped.includes(PROJECT_LESSON_ID) && !skipRequested) {
+      return new Response(JSON.stringify({ error: 'This project has already been skipped.' }), {
+        status: 409, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (ledgerAuthoritative && !priorLedger.skipped.includes(PROJECT_LESSON_ID)) {
+      await recordAssessmentEvent(user, PROJECT_LESSON_ID, skipRequested ? 'skip' : 'attempt', eventId);
+    }
+    const ledger = ledgerAuthoritative
+      ? await getAssessmentLedger(user)
+      : { attempts: priorLedger.attempts, skipped: skipRequested ? [PROJECT_LESSON_ID] : [] };
+    const attempts = ledger.attempts;
     const penaltyTenths = Object.entries(attempts).reduce(
       (sum, [id, n]) =>
         sum +
@@ -66,19 +74,8 @@ export const POST: APIRoute = async ({ request }) => {
     );
     const penalty = penaltyTenths / 10;
 
-    // Skipped exercises (client-tracked): each lesson skip deducts 0.2
-    // marks; skipping the final project itself deducts 2 marks. Sanitize:
-    // keep only known curriculum lesson ids, deduped.
-    const validLessonIds = new Set(CURRICULUM_LESSONS.map((l) => l.id));
-    const skipped: string[] = [];
-    if (Array.isArray(body?.skipped)) {
-      for (const raw of body.skipped as unknown[]) {
-        const id = String(raw || '');
-        if (validLessonIds.has(id) && !skipped.includes(id)) {
-          skipped.push(id);
-        }
-      }
-    }
+    // These records come only from the server-owned database ledger.
+    const skipped = ledger.skipped;
     const projectSkipped = skipped.includes(PROJECT_LESSON_ID);
     const lessonSkipCount = skipped.filter((id) => id !== PROJECT_LESSON_ID).length;
     const skipPenaltyTenths =
@@ -141,14 +138,14 @@ export const POST: APIRoute = async ({ request }) => {
 
     const gradeToken = signPayload(gradePayload);
 
-    return new Response(JSON.stringify({ report, gradeToken }), {
+    return new Response(JSON.stringify({ report, gradeToken, ledgerAuthoritative }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Playwright grading failed';
     return new Response(JSON.stringify({ error: message }), {
-      status: error instanceof ApiLimitError ? error.status : 500,
+      status: error instanceof ApiLimitError ? error.status : error instanceof OfficialRecordsUnavailable ? 503 : 500,
       headers: { 'Content-Type': 'application/json' },
     });
   } finally {

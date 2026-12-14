@@ -8,6 +8,19 @@ below as current. Tests used isolated browser profiles,
 synthetic students, local reports, and mocked external services where stated.
 No production account, submission, or instructor Drive folder was changed.
 
+## Phase 2 update — 14 December 2026
+
+| Finding | Current status | Evidence and remaining check |
+|---|---|---|
+| 2 — exercise access to private browser data | Implemented locally | Exercise JavaScript now runs in a disposable module worker without lab DOM or storage. The worker has a three-second termination deadline and a network-restricting response policy. A browser test rejected a `localStorage` read and stopped an endless loop. Verify the worker CSP on the deployed host. |
+| 4 — browser-controlled deductions | Implemented in code; database deployment pending | Idempotent student/lab events and aggregates are defined in the Supabase migration. Assessed mode returns 503 without the database; the grader ignores client attempt/skip maps and computes deductions from the ledger. Practice without storage applies no official deductions. Lesson completion is explicitly local navigation, not an assessed server rule. Apply the migration and configure the lab's Supabase project before assessed use. |
+| 9 — weak checks | Implemented locally | Promise and async outcomes are awaited and compared; Fetch uses a local deterministic response fixture, records the requested URL, and checks 404 behavior. Wrong Promise, async, Fetch, and external-script answers failed while working answers passed. |
+| 11 — stale editor snapshot | Implemented locally | The visible CodeMirror text is flushed at evaluation and grading. A browser test edited and immediately evaluated the first lesson; the new answer passed on the first attempt. |
+| 12 — lesson draft restoration | Implemented locally | Stored paths are normalized to TutorialKit document paths; saves flush visible editor input. Browser refresh and Exit/re-login both restored the visible lesson draft. |
+| 13 — final project drafts | Implemented locally | Final HTML, CSS, and JavaScript save and restore independently. Browser refresh restored markers in all three files. |
+
+The original finding descriptions below remain as the baseline audit evidence.
+
 ## Phase 1 update — 13 December 2026
 
 | Finding | Current status | Evidence and remaining check |

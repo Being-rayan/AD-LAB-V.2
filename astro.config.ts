@@ -24,6 +24,21 @@ export default defineConfig({
     }),
   ],
   vite: {
+    plugins: [{
+      name: 'exercise-worker-network-policy',
+      configureServer(server) {
+        server.middlewares.use((request, response, next) => {
+          const pathname = (request.url || '').split('?')[0];
+          if (pathname.endsWith('/src/workers/exercise-runner.ts')) {
+            response.setHeader(
+              'Content-Security-Policy',
+              "default-src 'none'; script-src 'self' 'unsafe-eval'; connect-src 'none'; img-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'",
+            );
+          }
+          next();
+        });
+      },
+    }],
     // FaceGuard lazy-loads face-api.js + COCO-SSD (dynamic import in
     // src/lib/face-guard.ts). tfjs-core/tfjs-converter are PINNED to
     // 3.21.0 in package.json — the single version compatible with both

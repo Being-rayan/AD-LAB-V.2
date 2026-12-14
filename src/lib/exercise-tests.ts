@@ -18,10 +18,26 @@ import {
   getScriptInlineVariant,
   getVariablesVariant,
 } from './variants';
+import { exerciseFetchRequests, resetExerciseFetch, SandboxDocument, setExerciseFetchMode } from './exercise-sandbox';
 
 export interface TestResult {
   passed: boolean;
   checks: { name: string; ok: boolean; message: string }[];
+}
+
+function setSandboxDocument(markup: string): SandboxDocument {
+  const sandboxDocument = new SandboxDocument(markup);
+  (globalThis as unknown as { document: SandboxDocument }).document = sandboxDocument;
+  return sandboxDocument;
+}
+
+function randomFetchFixture(id: number): { id: number; name: string } {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return { id, name: `Student ${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}` };
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return !!value && typeof (value as { then?: unknown }).then === 'function';
 }
 
 function getFile(files: Record<string, string>, name: string): string {
@@ -37,7 +53,7 @@ function runJsModule(code: string, returnExpr: string): unknown {
   return fn();
 }
 
-export function evaluateExercise(lessonId: string, files: Record<string, string>, studentSub?: string): TestResult {
+export async function evaluateExercise(lessonId: string, files: Record<string, string>, studentSub?: string): Promise<TestResult> {
   // Per-student variant seed: stable for this student account, different for
   // every other student (see src/lib/variants.ts).
   const sub = studentSub || 'anonymous-student';
@@ -314,10 +330,24 @@ export function evaluateExercise(lessonId: string, files: Record<string, string>
 
       case 'script-tag-inline': {
         const scriptMatch = html.match(/<script[^>]*>([\s\S]*?)<\/script>/i);
-        const scriptCode = (scriptMatch ? scriptMatch[1] : '').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+        const scriptCode = scriptMatch ? scriptMatch[1] : '';
         const phrase = getScriptInlineVariant(sub).phrase;
         const scriptIdx = html.toLowerCase().indexOf('<script');
         const bodyCloseIdx = html.toLowerCase().indexOf('</body>');
+        const messageIdx = html.toLowerCase().indexOf('id="message"');
+        const testDocument = setSandboxDocument(html);
+        const logs: unknown[][] = [];
+        const originalLog = console.log;
+        console.log = (...values: unknown[]) => { logs.push(values); };
+        let runtimeError = '';
+        try {
+          if (scriptMatch && messageIdx >= 0 && scriptIdx > messageIdx) new Function(scriptCode)();
+        } catch (error) {
+          runtimeError = error instanceof Error ? error.message : String(error);
+        } finally {
+          console.log = originalLog;
+        }
+        const messageText = testDocument.getElementById('message')?.textContent?.trim() || '';
         const checks = [
           {
             name: 'Has a <script> tag with JavaScript inside',
@@ -331,16 +361,13 @@ export function evaluateExercise(lessonId: string, files: Record<string, string>
           },
           {
             name: 'Script finds #message, changes its text, and logs to console',
-            ok:
-              scriptCode.includes('message') &&
-              /(textContent|innerText|innerHTML)/.test(scriptCode) &&
-              scriptCode.includes('console.log'),
-            message: 'Use getElementById(\'message\'), textContent, and console.log(...)',
+            ok: messageText === phrase && logs.length > 0 && !runtimeError,
+            message: runtimeError || `After the script ran, #message was ${JSON.stringify(messageText)}; console.log calls: ${logs.length}.`,
           },
           {
             name: `Script sets the text to your personal phrase "${phrase}"`,
-            ok: scriptCode.includes(phrase),
-            message: `Set textContent to exactly "${phrase}" (see the blue box above)`,
+            ok: messageText === phrase,
+            message: `Expected #message to show "${phrase}" after the inline script ran; got ${JSON.stringify(messageText)}`,
           },
         ];
         return { passed: checks.every((c) => c.ok), checks };
@@ -351,6 +378,21 @@ export function evaluateExercise(lessonId: string, files: Record<string, string>
         const hasDefer = /\bdefer\b/i.test(scriptTag);
         const scriptIdx = html.toLowerCase().indexOf('<script');
         const messageIdx = html.toLowerCase().indexOf('id="message"');
+        const canRunAtThisPosition = hasDefer || (scriptIdx >= 0 && messageIdx >= 0 && scriptIdx > messageIdx);
+        const testDocument = setSandboxDocument(html);
+        const logs: unknown[][] = [];
+        const originalLog = console.log;
+        console.log = (...values: unknown[]) => { logs.push(values); };
+        let runtimeError = '';
+        try {
+          if (scriptTag && canRunAtThisPosition) runJsModule(js, 'undefined');
+        } catch (error) {
+          runtimeError = error instanceof Error ? error.message : String(error);
+        } finally {
+          console.log = originalLog;
+        }
+        const messageText = testDocument.getElementById('message')?.textContent?.trim() || '';
+        const phrase = getExternalScriptVariant(sub).phrase;
         const checks = [
           {
             name: 'Links main.js with <script src="main.js">',
@@ -364,19 +406,13 @@ export function evaluateExercise(lessonId: string, files: Record<string, string>
           },
           {
             name: 'main.js finds #message, changes its text, and logs to console',
-            ok:
-              js.includes('message') &&
-              /(textContent|innerText|innerHTML)/.test(js) &&
-              js.includes('console.log'),
-            message: 'In main.js use getElementById(\'message\'), textContent, and console.log(...)',
+            ok: canRunAtThisPosition && messageText === phrase && logs.length > 0 && !runtimeError,
+            message: runtimeError || `After main.js ran, #message was ${JSON.stringify(messageText)}; console.log calls: ${logs.length}.`,
           },
           {
-            name: `main.js sets the text to your personal phrase "${getExternalScriptVariant(sub).phrase}"`,
-            ok: js
-              .replace(/\/\/.*$/gm, '')
-              .replace(/\/\*[\s\S]*?\*\//g, '')
-              .includes(getExternalScriptVariant(sub).phrase),
-            message: `Set textContent to exactly "${getExternalScriptVariant(sub).phrase}" (see the blue box above)`,
+            name: `Running main.js sets #message to your personal phrase "${phrase}"`,
+            ok: messageText === phrase,
+            message: `Expected #message to show "${phrase}" after main.js ran; got ${JSON.stringify(messageText)}`,
           },
         ];
         return { passed: checks.every((c) => c.ok), checks };
@@ -411,119 +447,100 @@ export function evaluateExercise(lessonId: string, files: Record<string, string>
       }
 
       case 'promises': {
-        const codeOnly = js.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
         const fns = runJsModule(
           js,
           '{ delay: typeof delay === "function" ? delay : null, fetchStatus: typeof fetchStatus === "function" ? fetchStatus : null, failWithError: typeof failWithError === "function" ? failWithError : null, chainExample: typeof chainExample === "function" ? chainExample : null }'
         ) as Record<string, ((...args: any[]) => unknown) | null>;
         const isThenable = (v: unknown): boolean => !!v && typeof (v as { then?: unknown }).then === 'function';
-        const call = (fn: ((...args: any[]) => unknown) | null | undefined, ...args: any[]) => {
-          try {
-            const out = fn?.(...args);
-            if (isThenable(out)) (out as Promise<unknown>).catch(() => {});
-            return out;
-          } catch {
-            return undefined;
-          }
-        };
         const pv = getPromisesVariant(sub);
-        const delayP = call(fns.delay, pv.delayMs);
-        const statusP = call(fns.fetchStatus);
-        const failP = call(fns.failWithError);
-        const chainP = call(fns.chainExample);
-        const thenCount = (codeOnly.match(/\.then\(/g) || []).length;
+        const start = performance.now();
+        const delayP = fns.delay?.(pv.delayMs);
+        const delayIsPromise = isThenable(delayP);
+        const delayValue = await Promise.resolve(delayP).catch(() => undefined);
+        const delayMs = performance.now() - start;
+        const statusP = fns.fetchStatus?.();
+        const statusIsPromise = isThenable(statusP);
+        const statusValue = await Promise.resolve(statusP).catch(() => undefined);
+        const failP = fns.failWithError?.();
+        const failIsPromise = isThenable(failP);
+        const failure = await Promise.resolve(failP).then(() => null, (error) => error);
+        const chainP = fns.chainExample?.();
+        const chainIsPromise = isThenable(chainP);
+        const chainValue = await Promise.resolve(chainP).catch(() => undefined);
         const checks = [
           {
-            name: 'delay(ms) returns a Promise',
-            ok: isThenable(delayP),
-            message: fns.delay ? 'delay did not return a thenable (Promise)' : 'delay is not defined',
+            name: `delay(${pv.delayMs}) resolves after the delay with the expected message`,
+            ok: delayIsPromise && delayValue === `Waited ${pv.delayMs}ms` && delayMs >= Math.max(1, pv.delayMs - 2),
+            message: `Resolved ${JSON.stringify(delayValue)} after ${Math.round(delayMs)}ms.`,
           },
           {
-            name: 'delay uses new Promise with setTimeout',
-            ok: codeOnly.includes('new Promise') && codeOnly.includes('setTimeout'),
-            message: 'Use new Promise((resolve) => setTimeout(...))',
+            name: `fetchStatus() resolves to your code word "${pv.codeWord}"`,
+            ok: statusIsPromise && statusValue === pv.codeWord,
+            message: `Resolved ${JSON.stringify(statusValue)}.`,
           },
           {
-            name: `fetchStatus() returns a Promise via Promise.resolve('${pv.codeWord}')`,
-            ok:
-              isThenable(statusP) &&
-              codeOnly.includes('Promise.resolve') &&
-              (codeOnly.includes(`'${pv.codeWord}'`) || codeOnly.includes(`"${pv.codeWord}"`) || codeOnly.includes('`' + pv.codeWord + '`')),
-            message: `Return Promise.resolve('${pv.codeWord}') — your code word is in the blue box above`,
+            name: 'failWithError() returns a rejected Promise with an Error',
+            ok: failIsPromise && failure instanceof Error && failure.message === 'Something went wrong',
+            message: failure instanceof Error ? `${failure.name}: ${failure.message}` : 'The call did not reject with the expected Error.',
           },
           {
-            name: 'failWithError() returns a Promise via Promise.reject',
-            ok: isThenable(failP) && codeOnly.includes('Promise.reject'),
-            message: 'Return Promise.reject(new Error("Something went wrong"))',
-          },
-          {
-            name: 'chainExample() chains two .then(...) calls',
-            ok: isThenable(chainP) && thenCount >= 2,
-            message: `Found ${thenCount} .then(...) call(s); expected at least 2`,
+            name: 'chainExample() resolves to 20 after both transformations',
+            ok: chainIsPromise && chainValue === 20,
+            message: `Resolved ${JSON.stringify(chainValue)}.`,
           },
         ];
         return { passed: checks.every((c) => c.ok), checks };
       }
 
       case 'async-await': {
-        const codeOnly = js.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
         const fns = runJsModule(
           js,
           '{ waitAndGreet: typeof waitAndGreet === "function" ? waitAndGreet : null, getValue: typeof getValue === "function" ? getValue : null, safeFetch: typeof safeFetch === "function" ? safeFetch : null }'
         ) as Record<string, ((...args: any[]) => unknown) | null>;
-        const isAsyncFn = (f: unknown): boolean =>
-          typeof f === 'function' && (f as { constructor?: { name?: string } }).constructor?.name === 'AsyncFunction';
-        const isThenable = (v: unknown): boolean => !!v && typeof (v as { then?: unknown }).then === 'function';
-        const call = (fn: ((...args: any[]) => unknown) | null | undefined, ...args: any[]) => {
-          try {
-            const out = fn?.(...args);
-            if (isThenable(out)) (out as Promise<unknown>).catch(() => {});
-            return out;
-          } catch {
-            return undefined;
-          }
-        };
         const av = getAsyncVariant(sub);
-        const greetP = call(fns.waitAndGreet, av.name);
-        const valueP = call(fns.getValue);
-        const safeP = call(fns.safeFetch);
-        const awaitCount = (codeOnly.match(/\bawait\b/g) || []).length;
+        const isAsyncFn = (fn: unknown) => typeof fn === 'function' && (fn as { constructor?: { name?: string } }).constructor?.name === 'AsyncFunction';
+        const start = performance.now();
+        const greetP = fns.waitAndGreet?.(av.name);
+        const greetIsPromise = isThenable(greetP);
+        const greetValue = await Promise.resolve(greetP).catch(() => undefined);
+        const greetMs = performance.now() - start;
+        const valueP = fns.getValue?.();
+        const valueIsPromise = isThenable(valueP);
+        const valueResult = await Promise.resolve(valueP).catch(() => undefined);
+
+        let rejectionObserved = 0;
+        const originalReject = Promise.reject;
+        Promise.reject = ((reason: unknown) => ({
+          then(_onFulfilled: unknown, onRejected: unknown) {
+            if (typeof onRejected !== 'function') return originalReject(reason);
+            rejectionObserved++;
+            return Promise.resolve().then(() => (onRejected as (reason: unknown) => unknown)(reason));
+          },
+        })) as typeof Promise.reject;
+        let safeValue: unknown;
+        let safeError: unknown;
+        try { safeValue = await fns.safeFetch?.(); } catch (error) { safeError = error; }
+        finally { Promise.reject = originalReject; }
         const checks = [
           {
             name: 'waitAndGreet is an async function',
-            ok: isAsyncFn(fns.waitAndGreet),
+            ok: isAsyncFn(fns.waitAndGreet) && greetIsPromise,
             message: 'Declare it with async: async function waitAndGreet(...)',
           },
           {
-            name: `waitAndGreet("${av.name}") returns a Promise`,
-            ok: isThenable(greetP),
-            message: 'An async function always returns a promise',
+            name: `waitAndGreet("${av.name}") resolves to the expected greeting after waiting`,
+            ok: greetValue === `Hello, ${av.name}!` && greetMs >= 7,
+            message: `Resolved ${JSON.stringify(greetValue)} after ${Math.round(greetMs)}ms.`,
           },
           {
-            name: 'getValue is an async function returning a Promise',
-            ok:
-              isAsyncFn(fns.getValue) &&
-              isThenable(valueP) &&
-              new RegExp(`Promise\\.resolve\\(\\s*${av.magic}\\s*\\)`).test(codeOnly),
-            message: `Declare async function getValue() and await Promise.resolve(${av.magic}) — your number is in the blue box above`,
+            name: `getValue() resolves to your personal number ${av.magic}`,
+            ok: isAsyncFn(fns.getValue) && valueIsPromise && valueResult === av.magic,
+            message: `Resolved ${JSON.stringify(valueResult)}.`,
           },
           {
-            name: 'safeFetch is an async function returning a Promise',
-            ok: isAsyncFn(fns.safeFetch) && isThenable(safeP),
-            message: 'Declare async function safeFetch()',
-          },
-          {
-            name: 'Uses await at least twice',
-            ok: awaitCount >= 2,
-            message: `Found ${awaitCount} await(s); expected at least 2`,
-          },
-          {
-            name: 'safeFetch uses try/catch and returns your fallback word',
-            ok:
-              /\btry\b/.test(codeOnly) &&
-              /\bcatch\b/.test(codeOnly) &&
-              (codeOnly.includes(`'${av.fallbackWord}'`) || codeOnly.includes(`"${av.fallbackWord}"`)),
-            message: `Wrap the awaited rejection in try { ... } catch { return '${av.fallbackWord}'; }`,
+            name: `safeFetch catches the rejected Promise and resolves to "${av.fallbackWord}"`,
+            ok: isAsyncFn(fns.safeFetch) && rejectionObserved > 0 && safeValue === av.fallbackWord && safeError === undefined,
+            message: safeError instanceof Error ? safeError.message : `Resolved ${JSON.stringify(safeValue)}; rejected Promise awaited: ${rejectionObserved > 0}.`,
           },
         ];
         return { passed: checks.every((c) => c.ok), checks };
@@ -615,14 +632,22 @@ export function evaluateExercise(lessonId: string, files: Record<string, string>
       }
 
       case 'fetch-api': {
-        // Strip comments but preserve https:// URLs (a naive // strip would eat them).
-        const codeOnly = js.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
         const fns = runJsModule(
           js,
           '{ loadUser: typeof loadUser === "function" ? loadUser : null, loadUserName: typeof loadUserName === "function" ? loadUserName : null }'
         ) as Record<string, ((...args: any[]) => unknown) | null>;
         const isAsyncFn = (f: unknown): boolean =>
           typeof f === 'function' && (f as { constructor?: { name?: string } }).constructor?.name === 'AsyncFunction';
+        const variant = getFetchVariant(sub);
+        const fixture = randomFetchFixture(variant.userId);
+        resetExerciseFetch(fixture);
+        const userResult = await Promise.resolve(fns.loadUser?.(variant.userId)).then((value) => value, (error: unknown) => ({ error }));
+        const expectedUrl = `https://jsonplaceholder.typicode.com/users/${variant.userId}`;
+        const successRequests = exerciseFetchRequests();
+        setExerciseFetchMode('not-found');
+        const notFound = await Promise.resolve(fns.loadUser?.(variant.userId)).then(() => null, (error: unknown) => error);
+        const fallbackResult = await Promise.resolve(fns.loadUserName?.(variant.userId)).then((value) => value, (error: unknown) => ({ error }));
+        const failureRequests = exerciseFetchRequests().slice(successRequests.length);
         const checks = [
           {
             name: 'loadUser is an async function',
@@ -635,27 +660,22 @@ export function evaluateExercise(lessonId: string, files: Record<string, string>
             message: 'Declare it with: async function loadUserName(id) { ... }',
           },
           {
-            name: 'loadUser awaits fetch() to the users endpoint',
-            ok: /await\s+fetch\s*\(/.test(codeOnly) && /jsonplaceholder\.typicode\.com\/users\//.test(codeOnly),
-            message: 'Use: const res = await fetch(`https://jsonplaceholder.typicode.com/users/${id}`);',
+            name: `loadUser fetches the requested user ${variant.userId} and returns parsed JSON`,
+            ok: isAsyncFn(fns.loadUser) && !!userResult && !('error' in (userResult as object)) &&
+              (userResult as { id?: number; name?: string }).id === fixture.id &&
+              (userResult as { name?: string }).name === fixture.name &&
+              successRequests.length === 1 && successRequests[0] === expectedUrl,
+            message: `Request log: ${JSON.stringify(successRequests)}; returned ${JSON.stringify(userResult)}.`,
           },
           {
-            name: 'loadUser checks res.ok before trusting the response',
-            ok: /\.ok\b/.test(codeOnly),
-            message: 'Add: if (!res.ok) { throw new Error(...); }',
+            name: 'loadUser rejects a 404 response instead of treating it as user data',
+            ok: notFound instanceof Error && failureRequests[0] === expectedUrl,
+            message: notFound instanceof Error ? `${notFound.name}: ${notFound.message}` : `Got ${JSON.stringify(notFound)}.`,
           },
           {
-            name: 'loadUser returns the awaited res.json() result',
-            ok: /await\s+[\w$]+\.json\(\)/.test(codeOnly),
-            message: 'Return the parsed data with: return await res.json();',
-          },
-          {
-            name: `loadUserName uses try/catch and returns '${getFetchVariant(sub).fallbackWord}' on failure`,
-            ok:
-              /\btry\b/.test(codeOnly) &&
-              /\bcatch\b/.test(codeOnly) &&
-              (codeOnly.includes(`'${getFetchVariant(sub).fallbackWord}'`) || codeOnly.includes(`"${getFetchVariant(sub).fallbackWord}"`)),
-            message: `Wrap await loadUser(id) in try { ... } catch { return '${getFetchVariant(sub).fallbackWord}'; } — your word is in the blue box above`,
+            name: `loadUserName handles the 404 response and returns "${variant.fallbackWord}"`,
+            ok: isAsyncFn(fns.loadUserName) && fallbackResult === variant.fallbackWord && failureRequests.length === 2 && failureRequests[1] === expectedUrl,
+            message: `Request log: ${JSON.stringify(failureRequests)}; resolved ${JSON.stringify(fallbackResult)}.`,
           },
         ];
         return { passed: checks.every((c) => c.ok), checks };

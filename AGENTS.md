@@ -42,7 +42,7 @@ checks were run, say so. Keep entries short and factual.
 1. Student opens the site → **login screen** (full-screen overlay) blocks the app until sign-in succeeds.
 2. Sign-in (real Google or dummy) → server issues a signed session token → client stores it in `localStorage` → app requests **fullscreen**. The student’s **name and roll number** are collected at login (dummy flow) or from the approved roster (assessed Google flow; practice Google uses a profile step) and baked into the signed session — they are printed on the PDF report.
 3. Student works through lessons in order. Each lesson page is a TutorialKit page: MDX content on the left, WebContainer editor/terminal/preview on the right.
-4. Each lesson ends with an **ExerciseGate**: the student clicks “Run & Evaluate”, their editor files are snapshotted and checked in the browser (`src/lib/exercise-tests.ts`). Passing marks the lesson complete and unlocks the next one. Every evaluation counts as an **attempt (“turn”)**: 3 free attempts per exercise, then **−0.1 marks per extra attempt** (summed over all exercises, deducted from the final project score; the student is notified immediately — see §7). Students may instead **skip** an exercise (−0.2 marks, warning dialog first), which unlocks progression but closes that exercise.
+4. Each lesson ends with an **ExerciseGate**: the current visible editor text is flushed and checked in a disposable worker with a three-second timeout (`src/lib/evaluate-isolated.ts`, `src/workers/exercise-runner.ts`). Passing marks the lesson complete for local navigation. Assessed attempts and skips are written to the durable student/lab ledger before evaluation or skip; the server computes the final deductions from that ledger. Students may skip an exercise (−0.2 marks, warning dialog first), which unlocks progression but closes that exercise.
 5. Project lessons use a **server-side grader** (Playwright) that returns a signed grade token (raw score, attempts penalty, skip penalty, final score); the student then downloads a **watermarked PDF report with viewer editing restrictions** containing identity (name, roll number, email, enrollment face snapshot), timestamps, grading breakdown, attempts/skip-penalty breakdown, file structure, the full submitted source code, and FaceGuard evidence snapshots. The restrictions are not a cryptographic document signature.
 6. Downloading the PDF = **final submission**: all local state for that student is wiped from the device.
 
@@ -64,6 +64,10 @@ src/
     curriculum.ts          SINGLE SOURCE OF TRUTH for lesson order/gating (§4)
     lab-config.ts          LAB_REPORT_TITLE — the lab's PDF report title (page-1 heading + PDF metadata); change this one string per lab (§7)
     exercise-tests.ts      In-browser exercise checks, one case per lessonId (§7)
+    exercise-sandbox.ts    Worker-only minimal DOM and deterministic Fetch fixture
+    evaluate-isolated.ts   Disposable worker runner and three-second timeout
+    editor-snapshot.ts     Flushes visible CodeMirror text before evaluation/save
+    official-records.ts    Server-only durable assessment ledger RPC client
     client-auth.ts         Session + progress + draft storage in localStorage (§5, §8)
     server-crypto.ts       HMAC sign/verify for session tokens, grade tokens, PDF hashes
     fullscreen.ts          Fullscreen helpers + intentional-exit flag
@@ -78,8 +82,11 @@ src/
     auth/profile.ts        Attach roll number/name to a signed session (re-issues token)
     auth/override.ts       Instructor FaceGuard override: server-only PIN → signed bypass token
     grade-calculator.ts    Authenticated project grading endpoint (+ attempts & skip penalties)
+    assessment-ledger.ts   Authenticated official attempt/skip and ledger API
     generate-report.ts     Authenticated PDF report endpoint (grade token + source files + face evidence)
   templates/default/       Default WebContainer template files
+  workers/                 Isolated lesson exercise worker
+supabase/migrations/        Student/lab records and idempotent event RPCs
 ```
 
 ---
@@ -104,7 +111,7 @@ Lessons live in `src/content/tutorial/` as parts → chapters → lessons (`cont
   - `title` strings are manually numbered (`'1. …'`, `'2. …'`). **When inserting/moving lessons, renumber all titles.**
   - `path` must exactly match the content directory URL.
 - **Gating enforcement:** `CustomHeadTags.astro` redirects a student who opens a locked lesson URL to their furthest unlocked lesson. `ExerciseGate` shows the “Next Lesson” button only after passing.
-- **Progress storage:** completed lesson ids per student in `localStorage` under `tk_lesson_progress_v1_<sub>` (see §8). Progress is per-browser/per-device — there is no server-side progress database in this template.
+- **Progress storage:** completed lesson ids per student in `localStorage` under `tk_lesson_progress_v1_<sub>` (see §8). Completion is a navigation convenience, not an assessed server rule. It remains per-browser/per-device. Assessed attempts and skips are separately stored in the server ledger.
 
 ---
 
@@ -164,29 +171,29 @@ Two modes, selected by `PUBLIC_LAB_MODE` (see §9 for variables). Assessed mode 
 
 ### Per-lesson exercises (in-browser)
 
-- UI: `ExerciseGate.tsx`. On “Run & Evaluate” it snapshots the editor files (`tutorialStore.takeSnapshot().files`) and calls `evaluateExercise(lessonId, files)` from `src/lib/exercise-tests.ts`.
-- `evaluateExercise` is a **synchronous** switch on `lessonId`. Each case returns `{ passed, checks: [{ name, ok, message }] }`; `passed` = all checks ok. Passing calls `markLessonCompleted(lessonId)` and clears the lesson draft.
+- UI: `ExerciseGate.tsx`. On “Run & Evaluate” it flushes the visible CodeMirror text, records the attempt through `/api/assessment-ledger`, then sends a snapshot to a disposable worker. The worker has no lab storage/DOM access, a restricted network policy, and a hard three-second termination deadline.
+- `evaluateExercise` is an **async** switch on `lessonId`. Promise and Fetch lessons await actual outcomes, including mocked successful and failed HTTP responses; wrong results fail. Passing calls `markLessonCompleted(lessonId)` for navigation and clears the lesson draft.
 - **Exercise authoring (tests + variants):** see **LESSONS.md** — per-student variants (parameters only, never solutions), behavioral/DOM/static checking patterns, and async-topic patterns.
 ### Attempts penalty (>3 turns ⇒ −0.1 per extra attempt)
 
 - **Rule:** each lesson exercise allows **3 free attempts (“turns”)** and the final project allows **5**. Each extra attempt deducts **0.1 marks**, per exercise, summed over all exercises and deducted from the final project score (**`finalScore = max(0, rawScore − attemptsPenalty − skipPenalty)`**, 1-decimal rounding). `SCORING` in `src/lib/lab-config.ts` is shared by client and server.
 - **What counts as a turn:** each “Run & Evaluate” click in `ExerciseGate` **before the exercise passes** (re-running after passing does not count), and each “Grade” submission in `CalculatorGrader` (lessonId `calculator-js`).
-- **Storage:** per-student/per-lesson counts in `localStorage` under `tk_attempts_v1_<sub>_<lessonId>` (`recordAttempt/getAttemptCount/getAllAttempts/penaltyForAttempts/getTotalPenalty` in `client-auth.ts`). Cleared on final submission with all other state (§8).
+- **Storage:** assessed actions are written as immutable idempotent events and aggregates in `lab_assessment_events` / `lab_assessment_records` (migration under `supabase/migrations`). Practice without a configured database keeps local display counters only. The database record survives browser clearing and follows the verified student identity across devices.
 - **Student notification (immediate):** `ExerciseGate` shows “Attempts used: N (X free left)” and, once over the limit, an amber banner: *“Excess attempts: you have used N attempts (X over the 3 free attempts). Y.Y marks will be deducted…”*. `CalculatorGrader` shows the grading-attempt count, an excess-penalty banner after grading, and “Attempts penalty: −Y.Y → Final: Z / max” under the raw score.
-- **Server application:** `CalculatorGrader` sends the attempts map with the grade request; `grade-calculator.ts` sanitizes it (positive ints, capped), computes `penalty`/`finalScore`, and signs all three (plus the attempts map) into the grade token. The raw Playwright score remains server-trusted; **attempt counts are client-reported by design** (like drafts/progress, they live in `localStorage`) — a determined student could tamper with them, so treat the penalty as a deterrent, not a security boundary. Never let the client send the score itself.
+- **Server application:** `grade-calculator.ts` records the project action, fetches the database ledger, computes penalties, and signs the report. Browser-supplied attempt maps are ignored. Assessed mode fails closed if storage is unavailable. Practice without storage applies no official deduction. Never let the client send the score itself.
 - Lesson completion is unaffected: passing an exercise still unlocks the next lesson regardless of attempts; the penalty only reduces the final project score in the PDF.
 
 ### Skip penalty (skip without attempting ⇒ −0.2 per exercise)
 
 - **Rule:** `ExerciseGate` offers “Skip this exercise” (hidden after passing/skipping) → inline **warning dialog** (“−0.2 marks, cannot be undone, attempts penalty already accrued still applies”) → Confirm records the skip, closes the exercise (evaluation disabled, banner shown on revisit), and marks the lesson completed **for unlocking** so progression continues.
 - **Stacking:** skip penalty **stacks** with attempts penalty for that exercise. The final project lesson (`calculator-js`, hosted by `CalculatorGrader` with no ExerciseGate) can be skipped for **−2.0 marks** and a raw project score of zero; the server accepts this known curriculum id.
-- **Storage:** `tk_skipped_v1_<sub>_<lessonId>` (`recordSkip/isSkipped/getSkippedLessonIds` in `client-auth.ts`), no expiry until submission.
-- **Server application:** `CalculatorGrader` sends the skipped id list with the grade request; `grade-calculator.ts` sanitizes it (known curriculum ids only, deduped), computes `skipPenalty = 0.2 × skipped lessons + 2.0 if the project was skipped` and `totalPenalty = attemptsPenalty + skipPenalty`, and signs `penalty`, `skipPenalty`, `skipped`, `totalPenalty`, `finalScore`, `attempts` into the grade token. Like attempts, skips are client-reported by design.
+- **Storage:** assessed skips are durable, irreversible ledger actions; local `tk_skipped_v1_<sub>_<lessonId>` remains a practice/display cache.
+- **Server application:** `grade-calculator.ts` reads known skipped ids from the server ledger, computes `skipPenalty = 0.2 × skipped lessons + 2.0 if the project was skipped`, and signs the result. It does not trust a browser skipped list.
 - **Student notification:** the skip button label shows (−0.2), the confirm dialog warns before committing, a persistent “⏭ Skipped (−0.2)” banner/badge shows afterwards, and `CalculatorGrader` shows a skipped-penalty banner + breakdown under the raw score after grading.
 
 ### Project exercises (server-side)
 
-- UI pattern: `CalculatorGrader.tsx` — collect editor files, `POST` them to a grading endpoint with the session token (plus the attempts map, above).
+- UI pattern: `CalculatorGrader.tsx` — flush visible editor files, `POST` them to a grading endpoint with the session token and an idempotent action id. HTML, CSS, and JavaScript drafts save locally on edit, file selection, page exit, and interval, then restore visibly on reload/re-login.
 - Server: `src/pages/api/grade-calculator.ts` verifies the session, then `playwright-grader.ts` loads the student’s HTML/CSS/JS in headless Chromium and scores criteria (points per criterion, total score). **Project grading is per-student:** the server derives the grading operands (digit-entry digits, add/mul/sub/div operands, decimal pair, division-by-zero dividend) and the personal calculator code from the verified `sub` via `getCalculatorProjectVariant` (`variants.ts`) — never from client-sent data. The calculator itself is identical for everyone (same 5 criteria × 1pt); only the typed numbers and the required heading code differ. Criterion 1 also requires the student's own code in the page text, so submitting another student's files loses that point. `CalculatorGrader` shows the student's code + private-numbers note in its banner.
 - The grader returns a **signed grade token** (`signPayload` with a short-lived expiry) containing raw `score`, `penalty`, `finalScore`, `attempts`, criteria and `gradedAt`. The PDF endpoint (`generate-report.ts`) verifies that token — students cannot forge a grade token; the PDF itself is not cryptographically signed.
 - PDF (`pdf-report.ts`, HTML → Playwright screenshot → permission-locked PDFKit document, every page watermarked with name/roll/email/final grade):
@@ -198,7 +205,7 @@ Two modes, selected by `PUBLIC_LAB_MODE` (see §9 for variables). Assessed mode 
 
 ## 8. State persistence and submission clearing
 
-All student state is **local to the browser** (`localStorage`), keyed by the user’s `sub`:
+Drafts, navigation progress, and FaceGuard state are **local to the browser** (`localStorage`), keyed by the user’s `sub`. The attempt and skip keys below are practice/display caches only; official assessed counts and skips live in the server student/lab ledger and survive final local clearing:
 
 | Key pattern | Contents |
 |---|---|
@@ -223,7 +230,7 @@ All student state is **local to the browser** (`localStorage`), keyed by the use
 
 ## 9. API routes and environment variables
 
-### API routes (all `POST`, all require a valid session except auth)
+### API routes (all require a valid session except auth; the ledger also supports `GET`)
 
 | Route | Purpose |
 |---|---|
@@ -231,6 +238,7 @@ All student state is **local to the browser** (`localStorage`), keyed by the use
 | `/api/auth/profile` | Session required; attach/update `rollNo` (+ name) and re-issue the session token |
 | `/api/auth/override` | Instructor FaceGuard override: verify server-only PIN → signed 2h bypass token `{ overrideToken, exp }` (rate-limited best-effort) |
 | `/api/grade-calculator` | Grade project files in Playwright (+ attempts & skip penalties) → `{ report, gradeToken }` |
+| `/api/assessment-ledger` | GET official student/lab counts; POST idempotent lesson attempt or skip |
 | `/api/generate-report` | Verify grade token → watermarked PDF blob (report + file structure + source code + FaceGuard evidence appendix) |
 
 ### Environment variables (see `.env.example`)
@@ -241,6 +249,7 @@ All student state is **local to the browser** (`localStorage`), keyed by the use
 | `PUBLIC_LAB_MODE` | Required | `assessed` is the fail-closed default; `practice` explicitly permits demo login when enabled |
 | `KIIT_ALLOWED_HOSTED_DOMAINS` | Assessed mode | Comma-separated exact Google `hd` values; server-only |
 | `KIIT_STUDENT_ROSTER_JSON` | Assessed mode | Server-only JSON keyed by verified Google `sub`, each with matching email, approved name, and roll number |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Assessed mode | Server-only database connection for official attempts/skips. Apply the migration in `supabase/migrations` first; assessed actions fail closed if unavailable. |
 | `PUBLIC_ALLOW_DUMMY_LOGIN` | Practice mode only | `true` enables unverified email/name/roll-number entry when no Client ID is set |
 | `PUBLIC_ALLOW_DEMO_GOOGLE_AUTH` | Dev only (legacy) | Enables dummy login under `npm run dev` |
 | `AUTH_SECRET` | **Required in production** | HMAC secret for sessions/grade tokens/PDF hashes; generate with `openssl rand -hex 32`. Missing, short, or example values fail closed. |
@@ -265,7 +274,7 @@ Moved to **LESSONS.md** ("Adding a lab exercise / project"). Model: `CalculatorG
 - **Never ship solutions:** no `_solution/` folders in `src/content/`, no answer code in `_files/`, no solution strings in client bundles. Check `.vercel/output/static` for any `*solution*` files → must be empty.
 - **Never collect passwords.** Real auth happens on Google’s domain; dummy login collects email + name + roll number only. No password fields, no credential storage.
 - **Roll number is required identity data.** It is collected at login (practice dummy), via the profile step (practice Google), or from the approved roster (assessed Google), stored in the signed session (`rollNo`), and printed in the PDF + watermark. Never trust a client-sent roll number for the PDF — read it from the verified session payload.
-- **Scoring rules come from `SCORING` in `src/lib/lab-config.ts`:** client notices and server calculations share 3 free lesson attempts, 5 free project attempts, −0.1 per extra attempt, −0.2 per skipped lesson, and −2.0 for a skipped project. Attempt counts and skips are client-tracked (deterrent, not a security boundary — §7); the raw score must always be computed server-side.
+- **Scoring rules come from `SCORING` in `src/lib/lab-config.ts`:** client notices and server calculations share 3 free lesson attempts, 5 free project attempts, −0.1 per extra attempt, −0.2 per skipped lesson, and −2.0 for a skipped project. Assessed attempts and skips are server-recorded; the raw score is computed server-side.
 - **FaceGuard runs locally, secrets stay server-side:** face detection/matching/phone detection happen only in the browser (frames never upload during monitoring — negligible Vercel load by design: capped snapshots sent once with the PDF request). The instructor override PIN is `INSTRUCTOR_OVERRIDE_PIN` (**never** `PUBLIC_*`); FaceGuard enrollment/monitoring are client-side deterrents (tamperable in DevTools) — never treat face/violation data as server-trusted proof, and never auto-deduct marks from detections.
 - **No expiry on student state:** progress, drafts, attempts, skips, and FaceGuard data in `localStorage` carry no TTL and are cleared only by final submission (`clearAllLocalState`). The 24h session expiry only forces re-login (same-account re-login restores everything by `sub`). Do not add expiry timestamps to these keys.
 - **`curriculum.ts` is the order authority.** Content directory prefixes control sidebar order — keep the two consistent, and renumber titles on any insert/move.
@@ -287,9 +296,9 @@ The **engine** is reusable as-is; the **content pack** and **project module** ch
 
 **Content pack (replace):** everything under `src/content/tutorial/` (parts/chapters/lessons + `_files`), entries in `src/lib/curriculum.ts` (renumber titles on any insert/move), exercise cases in `src/lib/exercise-tests.ts`, variant definitions in `src/lib/variants.ts`, `LAB_REPORT_TITLE` + `SCORING` in `src/lib/lab-config.ts`. Authoring rules: **LESSONS.md**.
 
-**Project module (replace per graded project):** final-lesson grader UI (model: `CalculatorGrader.tsx`), server grader (model: `playwright-grader.ts` + `grade-calculator.ts`), project lessons inside the content pack. Keep the pattern: client snapshots editor files + attempts/skips → server grades in Chromium → signed grade token → PDF archived to instructor Drive → download.
+**Project module (replace per graded project):** final-lesson grader UI (model: `CalculatorGrader.tsx`), server grader (model: `playwright-grader.ts` + `grade-calculator.ts`), project lessons inside the content pack. Keep the pattern: client flushes visible editor files → server records action and grades in Chromium → server reads assessment ledger → signed grade token → PDF archived to instructor Drive → download.
 
-**New-app checklist:** 1) copy the engine; 2) write the new content pack with `lessonId`s aligned across MDX/curriculum/tests; 3) set `lab-config` title/scoring; 4) set env (`AUTH_SECRET` required; Google Client ID for real login or dummy flag; `INSTRUCTOR_OVERRIDE_PIN`; Drive service-account vars if archiving); 5) `npm run build` + zero-`*solution*` check (§14); 6) smoke-test login → exercise → grade → PDF/Drive end-to-end.
+**New-app checklist:** 1) copy the engine; 2) write the new content pack with `lessonId`s aligned across MDX/curriculum/tests and update the migration's lesson allowlist/lab id; 3) set `lab-config` title/scoring; 4) set env (`AUTH_SECRET` required; Google Client ID for real login or dummy flag; Supabase URL/service role key and migration for assessed records; `INSTRUCTOR_OVERRIDE_PIN`; Drive service-account vars if archiving); 5) `npm run build` + zero-`*solution*` check (§14); 6) smoke-test login → exercise → grade → PDF/Drive end-to-end.
 
 ## 14. Build, deploy, and verification checklist
 

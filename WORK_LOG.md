@@ -3,6 +3,14 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-14 — Phase 2 exercise workflow and official records
+
+- **Request:** Fix audit findings 2, 4, 9, 11, 12, and 13; verify student flows and push to main.
+- **Changed:** Moved lesson evaluation to a disposable, timed worker; added a restricted Fetch/DOM fixture and behavioral Promise, async, Fetch, and script checks. Flushed visible editor text at evaluation and file changes. Fixed lesson draft restoration and added final-project HTML/CSS/JavaScript drafts. Added an idempotent Supabase student/lab assessment ledger and made assessed grading compute attempts and skips from server records. Documented that lesson completion controls local navigation only.
+- **Resolution:** Wrong answers fail; a rapid correct edit is evaluated on its first attempt. Browser-reported counts cannot set assessed deductions. Assessed recording and grading fail closed until the lab database is configured. Practice without database storage has local display counts and no official deductions.
+- **Checks:** Four workflow tests and seven security tests passed. A local Chrome test covered browser storage isolation, worker timeout, refresh, Exit/re-login, rapid first-attempt evaluation, and visible restoration of all three final-project files. `npm run build` passed; all 19 lesson routes were generated; `git diff --check` passed.
+- **Remaining live checks:** Apply `supabase/migrations/20261213000100_lab_assessment_records.sql` to the actual lab Supabase project and set its server-only URL/service-role key. The connected Supabase account had no identified active project for this lab, so no production database was changed. Verify the deployed worker CSP and assessed end-to-end flow after configuration.
+
 ## 2026-12-13 — Phase 1 identity and server security
 
 - **Request:** Fix audit findings 1, 3, 5, 6, 26, 27, and 28; document and push the result.

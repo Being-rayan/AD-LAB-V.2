@@ -17,9 +17,11 @@ import {
   type ClientUser,
 } from '../lib/client-auth';
 import { CURRICULUM_LESSONS, getLessonIndexById } from '../lib/curriculum';
-import { evaluateExercise, type TestResult } from '../lib/exercise-tests';
+import type { TestResult } from '../lib/exercise-tests';
 import { describeVariant } from '../lib/variants';
 import { enterAppFullscreen } from '../lib/fullscreen';
+import { getCurrentEditorFiles } from '../lib/editor-snapshot';
+import { evaluateExerciseIsolated } from '../lib/evaluate-isolated';
 
 interface Props {
   lessonId: string;
@@ -33,21 +35,7 @@ interface Props {
  * evaluation checks exactly what the student sees.
  */
 function getLiveFiles(): Record<string, string> {
-  const files = { ...tutorialStore.takeSnapshot().files };
-  try {
-    const docs = tutorialStore.documents.get() as Record<
-      string,
-      { value?: unknown } | undefined
-    >;
-    for (const [path, doc] of Object.entries(docs)) {
-      if (doc && typeof doc.value === 'string') {
-        files[path.replace(/^\//, '')] = doc.value;
-      }
-    }
-  } catch {
-    // Editor not ready — snapshot alone is best-effort.
-  }
-  return files;
+  return getCurrentEditorFiles(tutorialStore as never, document);
 }
 
 /** Content-only signature of the editor documents (ignores scroll state). */
@@ -72,6 +60,9 @@ export function ExerciseGate({ lessonId }: Props) {
   const [skipped, setSkipped] = useState(false);
   const [confirmingSkip, setConfirmingSkip] = useState(false);
   const [attempts, setAttempts] = useState(0);
+  const [evaluating, setEvaluating] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [draftStatus, setDraftStatus] = useState('');
   const [result, setResult] = useState<TestResult | null>(null);
   const restoredRef = useRef<string | null>(null);
   // Draft-restore guard: once the student edits anything after the lesson
@@ -79,6 +70,8 @@ export function ExerciseGate({ lessonId }: Props) {
   const editedRef = useRef(false);
   const applyingRestoreRef = useRef(false);
   const baselineSigRef = useRef<string | null>(null);
+  const draftReadyRef = useRef(false);
+  const evaluatingRef = useRef(false);
 
   const lessonIdx = getLessonIndexById(lessonId);
   const nextLesson = lessonIdx >= 0 && lessonIdx < CURRICULUM_LESSONS.length - 1
@@ -123,6 +116,33 @@ export function ExerciseGate({ lessonId }: Props) {
     };
   }, [user, lessonId]);
 
+  const syncOfficialLedger = async () => {
+    const auth = getAuthState();
+    if (!auth.user || !auth.sessionToken) return;
+    try {
+      const response = await fetch('/api/assessment-ledger', {
+        headers: { Authorization: `Bearer ${auth.sessionToken}` },
+        cache: 'no-store',
+      });
+      const data = await response.json();
+      if (!response.ok || !data.authoritative) return;
+      const officialAttempts = Number(data.attempts?.[lessonId] || 0);
+      const officialSkip = Array.isArray(data.skipped) && data.skipped.includes(lessonId);
+      setAttempts(officialAttempts);
+      setSkipped(officialSkip);
+      if (officialSkip) {
+        markLessonCompleted(lessonId);
+        setCompleted(true);
+      }
+    } catch {
+      // Practice mode can continue with local progress while the ledger is absent.
+    }
+  };
+
+  useEffect(() => {
+    void syncOfficialLedger();
+  }, [user?.sub, lessonId]);
+
   // Restore this student's saved draft for this lesson once the lesson files
   // have loaded into the editor (so exiting/rejoining resumes half-written code).
   useEffect(() => {
@@ -132,84 +152,157 @@ export function ExerciseGate({ lessonId }: Props) {
     editedRef.current = false;
     baselineSigRef.current = null;
     applyingRestoreRef.current = false;
-    const unsubscribe = tutorialStore.lessonFullyLoaded.subscribe((loaded) => {
+    draftReadyRef.current = false;
+    const restore = (loaded: boolean) => {
       if (!loaded || restoredRef.current === key) return;
       restoredRef.current = key;
       baselineSigRef.current = docsSignature();
-      if (editedRef.current) return; // student already typed — do not overwrite
+      if (editedRef.current) {
+        draftReadyRef.current = true;
+        return;
+      }
       const draft = getDraft(user.sub, lessonId);
       if (draft) {
         applyingRestoreRef.current = true;
         try {
           for (const [path, content] of Object.entries(draft)) {
             try {
-              tutorialStore.updateFile(path, content);
+              tutorialStore.updateFile(path.startsWith('/') ? path : `/${path}`, content);
             } catch {
               // File may not exist in this lesson anymore; skip it.
             }
           }
+          setDraftStatus('Saved draft restored into the editor.');
         } finally {
           applyingRestoreRef.current = false;
           baselineSigRef.current = docsSignature();
+          draftReadyRef.current = true;
         }
+      } else {
+        draftReadyRef.current = true;
       }
-    });
+    };
+    const unsubscribe = tutorialStore.lessonFullyLoaded.subscribe(restore);
+    if (tutorialStore.lessonFullyLoaded.get()) restore(true);
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, [user, lessonId]);
 
-  // Autosave the draft locally every few seconds, on page hide, and on unmount
-  // (lesson switch / exit), so unfinished code survives leaving the lab.
+  // Save on editor changes, visibility changes, and unmount. Wait for the
+  // restore phase before writing so starter files cannot replace an older draft.
   useEffect(() => {
     if (!user) return;
     const save = () => {
+      if (!draftReadyRef.current || completed || skipped) return;
       try {
         saveDraft(user.sub, lessonId, getLiveFiles());
+        setDraftStatus('Draft saved on this device.');
       } catch {
         // Editor not ready yet; next tick will save.
       }
     };
-    const interval = setInterval(save, 4000);
+    let debounce: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = tutorialStore.documents.subscribe(() => {
+      if (!draftReadyRef.current) return;
+      if (debounce) clearTimeout(debounce);
+      debounce = setTimeout(save, 250);
+    });
+    const interval = setInterval(save, 1500);
+    const saveCurrentInput = (event: Event) => {
+      if ((event.target as Element)?.closest?.('.cm-content')) queueMicrotask(save);
+    };
+    const flushBeforeSelection = () => save();
+    document.addEventListener('input', saveCurrentInput, true);
+    document.addEventListener('pointerdown', flushBeforeSelection, true);
     window.addEventListener('pagehide', save);
     return () => {
       clearInterval(interval);
+      if (debounce) clearTimeout(debounce);
+      if (typeof unsubscribe === 'function') unsubscribe();
+      document.removeEventListener('input', saveCurrentInput, true);
+      document.removeEventListener('pointerdown', flushBeforeSelection, true);
       window.removeEventListener('pagehide', save);
       save();
     };
-  }, [user, lessonId]);
+  }, [user, lessonId, completed, skipped]);
 
-  const handleSkip = () => {
+  const handleSkip = async () => {
     if (!user || completed || skipped) return;
-    // Skipping without attempting/passing deducts SKIP_PENALTY (0.2) marks
-    // from the final score (in addition to any attempts penalty already
-    // accrued here). It unlocks progression exactly like passing, but is
-    // recorded permanently so the final grade/PDF itemize it.
-    recordSkip(user.sub, lessonId);
+    setActionError('');
+    try {
+      const auth = getAuthState();
+      if (!auth.sessionToken) throw new Error('Sign in again to record this skip.');
+      const eventId = crypto.randomUUID();
+      let response: Response | null = null;
+      for (let retry = 0; retry < 2; retry++) {
+        try {
+          response = await fetch('/api/assessment-ledger', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.sessionToken}` },
+            body: JSON.stringify({ type: 'skip', lessonId, eventId }),
+          });
+          break;
+        } catch { /* retry with the same idempotency key */ }
+      }
+      const data = await response?.json();
+      if (!response?.ok) throw new Error(data?.error || 'Could not save this skip. Try again.');
+      if (!data.authoritative) recordSkip(user.sub, lessonId); // local-only practice mode
+      else setAttempts(Number(data.event?.attemptCount || attempts));
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not save this skip.');
+      return;
+    }
     markLessonCompleted(lessonId);
     clearDraft(user.sub, lessonId);
+    draftReadyRef.current = false;
     setSkipped(true);
     setCompleted(true);
     setConfirmingSkip(false);
     setResult(null);
   };
 
-  const handleEvaluate = () => {
-    if (!user || skipped) return;
-    // Each Run & Evaluate before passing counts as one turn ("attempt").
-    // More than FREE_ATTEMPTS (3) turns deducts 0.1 marks per extra turn
-    // from the final score — the student is notified below immediately.
-    if (!completed) {
-      setAttempts(recordAttempt(user.sub, lessonId));
-    }
-    // Evaluate the live editor contents (not just the runner snapshot,
-    // which can lag the last keystrokes) — see getLiveFiles.
-    const res = evaluateExercise(lessonId, getLiveFiles(), user.sub);
-    setResult(res);
-    if (res.passed) {
-      markLessonCompleted(lessonId);
-      clearDraft(user.sub, lessonId);
-      setCompleted(true);
+  const handleEvaluate = async () => {
+    if (!user || skipped || evaluatingRef.current) return;
+    evaluatingRef.current = true;
+    setEvaluating(true);
+    setActionError('');
+    setResult(null);
+    const files = getLiveFiles(); // Snapshot exactly the text visible at click time.
+    try {
+      if (!completed) {
+        const auth = getAuthState();
+        if (!auth.sessionToken) throw new Error('Sign in again to record this attempt.');
+        const eventId = crypto.randomUUID();
+        let response: Response | null = null;
+        for (let retry = 0; retry < 2; retry++) {
+          try {
+            response = await fetch('/api/assessment-ledger', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.sessionToken}` },
+              body: JSON.stringify({ type: 'attempt', lessonId, eventId }),
+            });
+            break;
+          } catch { /* retry with the same idempotency key */ }
+        }
+        const data = await response?.json();
+        if (!response?.ok) throw new Error(data?.error || 'Could not save this attempt. Try again.');
+        if (data.authoritative) setAttempts(Number(data.event?.attemptCount || attempts + 1));
+        else setAttempts(recordAttempt(user.sub, lessonId)); // local-only practice mode
+      }
+      const res = await evaluateExerciseIsolated(lessonId, files, user.sub);
+      setResult(res);
+      if (res.passed) {
+        markLessonCompleted(lessonId); // navigation only; marks use the server ledger
+        clearDraft(user.sub, lessonId);
+        draftReadyRef.current = false;
+        setCompleted(true);
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Exercise evaluation failed.');
+    } finally {
+      evaluatingRef.current = false;
+      setEvaluating(false);
     }
   };
 
@@ -284,10 +377,11 @@ export function ExerciseGate({ lessonId }: Props) {
             {!skipped && (
               <button
                 type="button"
-                onClick={handleEvaluate}
-                className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 transition-colors cursor-pointer"
+                onClick={() => void handleEvaluate()}
+                disabled={evaluating}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                Run & Evaluate Exercise
+                {evaluating ? 'Evaluating current editor text…' : 'Run & Evaluate Exercise'}
               </button>
             )}
             {!completed && !skipped && (
@@ -326,7 +420,8 @@ export function ExerciseGate({ lessonId }: Props) {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={handleSkip}
+                  onClick={() => void handleSkip()}
+                  disabled={evaluating}
                   className="px-3 py-1.5 rounded-md text-xs font-bold bg-red-600 text-white hover:bg-red-700 cursor-pointer"
                 >
                   Yes, skip it (−{SKIP_PENALTY.toFixed(1)})
@@ -341,6 +436,9 @@ export function ExerciseGate({ lessonId }: Props) {
               </div>
             </div>
           )}
+
+          {actionError && <div role="alert" className="text-xs text-red-700 dark:text-red-300">{actionError}</div>}
+          {draftStatus && <div role="status" className="text-[11px] text-slate-500 dark:text-slate-400">{draftStatus}</div>}
 
           {excessAttempts > 0 && (
             <div className="rounded-lg border border-amber-400/60 bg-amber-500/15 text-amber-800 dark:text-amber-200 p-3 text-xs font-semibold">

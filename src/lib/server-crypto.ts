@@ -45,10 +45,9 @@ export interface SignedGradePayload {
   score: number;
   maxScore: number;
   criteria: GradeCriterionResult[];
-  /** Attempts penalty: 0.1 deducted per attempt beyond 3 per exercise,
-   *  summed over all lessons (client-tracked counts, see AGENTS.md §7). */
+  /** Attempts penalty from the official student/lab ledger. */
   penalty?: number;
-  /** Skip penalty: 0.2 deducted per skipped exercise (client-tracked). */
+  /** Skip penalty from the official student/lab ledger. */
   skipPenalty?: number;
   /** Skipped exercise lesson ids at grading time. */
   skipped?: string[];

@@ -74,8 +74,8 @@ If anything inside the `try` throws — a network error, or our own `throw` for 
 
 ### How to run and check your work
 
-- Your code lives in the `main.js` file in the editor on the right. You can call your functions and `console.log` the results — output appears in the terminal/console area. (This needs an internet connection; the example API above is a free practice service.)
-- When you think the exercise is done, scroll to the **Coding Exercise** below and click **Run & Evaluate**. It checks that both functions are declared `async`, that you use `fetch(...)` with `await`, that you check `res.ok`, parse with `.json()`, and handle errors with `try/catch`. It does not wait for the network during evaluation.
+- Your code lives in the `main.js` file in the editor on the right. You can call your functions and `console.log` the results — output appears in the terminal/console area. The example URL is a free practice service.
+- When you think the exercise is done, scroll to the **Coding Exercise** below and click **Run & Evaluate**. Evaluation runs your code in a disposable worker with local Fetch test responses, so it does not need internet and cannot read the lab page's browser storage. It checks the returned user data and the 404 fallback behavior.
 - You get **3 free attempts** per exercise. After that, each extra evaluation deducts 0.1 marks from your final project score — so read the feedback carefully before re-running. You may also **skip** an exercise (−0.2 marks) if you are stuck.
 
 ### Common beginner mistakes

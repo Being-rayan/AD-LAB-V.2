@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import tutorialStore from 'tutorialkit:store';
 import {
   addFaceSnapshot,
@@ -6,14 +6,13 @@ import {
   FREE_ATTEMPTS,
   PENALTY_PER_EXTRA_ATTEMPT,
   PROJECT_FREE_ATTEMPTS,
-  getAllAttempts,
   getAttemptCount,
   getAuthState,
   getCompletedLessonIds,
+  getDraft,
   getFaceImage,
   getCheatEvents,
   getFaceSnapshots,
-  getSkippedLessonIds,
   isSkipped,
   markLessonCompleted,
   PROJECT_SKIP_PENALTY,
@@ -25,6 +24,8 @@ import {
 import { captureFaceSnapshot } from '../lib/face-capture';
 import { CURRICULUM_LESSONS } from '../lib/curriculum';
 import { getCalculatorCode } from '../lib/variants';
+import { getCurrentEditorFiles } from '../lib/editor-snapshot';
+import { saveDraft } from '../lib/client-auth';
 
 interface GradeCriterion {
   id: string;
@@ -67,6 +68,12 @@ export function CalculatorGrader() {
   const [projectSkipped, setProjectSkipped] = useState(false);
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
   const [skipping, setSkipping] = useState(false);
+  const [draftStatus, setDraftStatus] = useState('');
+  const restoredDraftRef = useRef<string | null>(null);
+  const draftReadyRef = useRef(false);
+  const gradingRef = useRef(false);
+  const submittedRef = useRef(false);
+  const gradedFilesRef = useRef<{ [path: string]: string } | null>(null);
 
   const syncAuth = () => {
     const auth = getAuthState();
@@ -82,22 +89,88 @@ export function CalculatorGrader() {
     return () => window.removeEventListener('tk-auth-changed', syncAuth);
   }, []);
 
-  const handleGrade = async () => {
+  useEffect(() => {
+    if (!user) return;
+    const key = `${user.sub}:calculator-js`;
+    if (restoredDraftRef.current === key) return;
+    draftReadyRef.current = false;
+    const restore = (loaded: boolean) => {
+      if (!loaded || restoredDraftRef.current === key) return;
+      restoredDraftRef.current = key;
+      const draft = getDraft(user.sub, 'calculator-js');
+      if (draft) {
+        for (const [path, content] of Object.entries(draft)) {
+          tutorialStore.updateFile(path.startsWith('/') ? path : `/${path}`, content);
+        }
+        setDraftStatus('Final project draft restored into the editor.');
+      }
+      draftReadyRef.current = true;
+    };
+    const unsubscribe = tutorialStore.lessonFullyLoaded.subscribe(restore);
+    if (tutorialStore.lessonFullyLoaded.get()) restore(true);
+    return () => { if (typeof unsubscribe === 'function') unsubscribe(); };
+  }, [user?.sub]);
+
+  useEffect(() => {
+    if (!user) return;
+    const save = () => {
+      if (!draftReadyRef.current || submittedRef.current) return;
+      saveDraft(user.sub, 'calculator-js', getCurrentEditorFiles(tutorialStore as never, document));
+      setDraftStatus('Final project draft saved on this device.');
+    };
+    let debounce: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = tutorialStore.documents.subscribe(() => {
+      if (!draftReadyRef.current) return;
+      if (debounce) clearTimeout(debounce);
+      debounce = setTimeout(save, 250);
+    });
+    const interval = setInterval(save, 1500);
+    const saveCurrentInput = (event: Event) => {
+      if ((event.target as Element)?.closest?.('.cm-content')) queueMicrotask(save);
+    };
+    const flushBeforeSelection = () => save();
+    document.addEventListener('input', saveCurrentInput, true);
+    document.addEventListener('pointerdown', flushBeforeSelection, true);
+    window.addEventListener('pagehide', save);
+    return () => {
+      clearInterval(interval);
+      if (debounce) clearTimeout(debounce);
+      if (typeof unsubscribe === 'function') unsubscribe();
+      document.removeEventListener('input', saveCurrentInput, true);
+      document.removeEventListener('pointerdown', flushBeforeSelection, true);
+      window.removeEventListener('pagehide', save);
+      save();
+    };
+  }, [user?.sub]);
+
+  useEffect(() => {
     if (!user || !sessionToken) return;
+    let cancelled = false;
+    void fetch('/api/assessment-ledger', {
+      headers: { Authorization: `Bearer ${sessionToken}` }, cache: 'no-store',
+    }).then(async (response) => {
+      const data = await response.json();
+      if (cancelled || !response.ok || !data.authoritative) return;
+      setCalcAttempts(Number(data.attempts?.['calculator-js'] || 0));
+      setProjectSkipped(Array.isArray(data.skipped) && data.skipped.includes('calculator-js'));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [user?.sub, sessionToken]);
+
+  const handleGrade = async () => {
+    if (!user || !sessionToken || gradingRef.current || projectSkipped) return;
+    gradingRef.current = true;
     setGrading(true);
     setError('');
     try {
       // Each Grade submission counts as one turn for this exercise; more
       // than the project allowance in lab-config SCORING deducts per extra turn (all lessons
       // summed) from the final score. The server applies the penalty.
-      setCalcAttempts(recordAttempt(user.sub, 'calculator-js'));
-      const attempts = getAllAttempts(user.sub);
-      const skipped = getSkippedLessonIds(user.sub);
-
-      const files = tutorialStore.takeSnapshot().files;
+      const files = getCurrentEditorFiles(tutorialStore as never, document);
       const html = files['/index.html'] ?? files['index.html'] ?? '';
       const css = files['/style.css'] ?? files['style.css'] ?? '';
       const js = files['/main.js'] ?? files['main.js'] ?? files['/script.js'] ?? files['script.js'] ?? '';
+      gradedFilesRef.current = { 'index.html': html, 'style.css': css, 'main.js': js };
 
       const res = await fetch('/api/grade-calculator', {
         method: 'POST',
@@ -105,13 +178,15 @@ export function CalculatorGrader() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ html, css, js, attempts, skipped }),
+        body: JSON.stringify({ html, css, js, eventId: crypto.randomUUID() }),
       });
 
       const data = await res.json();
       if (res.status === 409) setAlreadySubmitted(true);
       if (!res.ok) throw new Error(data.error || 'Playwright grading failed');
 
+      if (data.ledgerAuthoritative) setCalcAttempts(Number(data.report.attempts?.['calculator-js'] || 0));
+      else setCalcAttempts(recordAttempt(user.sub, 'calculator-js'));
       setReport(data.report);
       setGradeToken(data.gradeToken);
 
@@ -121,6 +196,7 @@ export function CalculatorGrader() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Grading error');
     } finally {
+      gradingRef.current = false;
       setGrading(false);
     }
   };
@@ -130,21 +206,17 @@ export function CalculatorGrader() {
   // token (raw score 0) so the PDF report unlocks with the full penalty
   // breakdown. Attempts/lesson-skip penalties already accrued still apply.
   const handleSkipProject = async () => {
-    if (!user || !sessionToken || skipping) return;
+    if (!user || !sessionToken || skipping || gradingRef.current) return;
+    gradingRef.current = true;
     setSkipping(true);
     setError('');
     try {
-      recordSkip(user.sub, 'calculator-js');
-      setProjectSkipped(true);
       setShowSkipConfirm(false);
-      markLessonCompleted('calculator-js');
-
-      const attempts = getAllAttempts(user.sub);
-      const skipped = getSkippedLessonIds(user.sub);
-      const files = tutorialStore.takeSnapshot().files;
+      const files = getCurrentEditorFiles(tutorialStore as never, document);
       const html = files['/index.html'] ?? files['index.html'] ?? '';
       const css = files['/style.css'] ?? files['style.css'] ?? '';
       const js = files['/main.js'] ?? files['main.js'] ?? files['/script.js'] ?? files['script.js'] ?? '';
+      gradedFilesRef.current = { 'index.html': html, 'style.css': css, 'main.js': js };
 
       const res = await fetch('/api/grade-calculator', {
         method: 'POST',
@@ -152,16 +224,21 @@ export function CalculatorGrader() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ html, css, js, attempts, skipped }),
+        body: JSON.stringify({ html, css, js, skipProject: true, eventId: crypto.randomUUID() }),
       });
       const data = await res.json();
       if (res.status === 409) setAlreadySubmitted(true);
       if (!res.ok) throw new Error(data.error || 'Could not record project skip');
+      setProjectSkipped(true);
+      markLessonCompleted('calculator-js'); // navigation only; marks use the server ledger
+      if (!data.ledgerAuthoritative) recordSkip(user.sub, 'calculator-js');
+      if (data.ledgerAuthoritative) setCalcAttempts(Number(data.report.attempts?.['calculator-js'] || 0));
       setReport(data.report);
       setGradeToken(data.gradeToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not skip project');
     } finally {
+      gradingRef.current = false;
       setSkipping(false);
     }
   };
@@ -175,7 +252,7 @@ export function CalculatorGrader() {
       const completedTitles = CURRICULUM_LESSONS.filter((l) => completedIds.includes(l.id)).map((l) => l.title);
 
       // Source snapshot printed in the PDF (file structure + code pages).
-      const files = tutorialStore.takeSnapshot().files;
+      const files = gradedFilesRef.current || getCurrentEditorFiles(tutorialStore as never, document);
       const sourceFiles = Object.entries(files)
         .filter(([path]) => /\.(html|css|js)$/i.test(path))
         .map(([path, content]) => ({ path, content: String(content) }));
@@ -228,6 +305,7 @@ export function CalculatorGrader() {
 
       // Full assignment submitted: wipe all local state (session, progress,
       // drafts) so the next student on this device starts fresh.
+      submittedRef.current = true;
       setSubmitted(true);
       clearAllLocalState(user.sub);
     } catch (err) {
@@ -280,6 +358,7 @@ export function CalculatorGrader() {
         </div>
       ) : (
         <div className="space-y-4">
+          {draftStatus && <div role="status" className="text-[11px] text-slate-500 dark:text-slate-400">{draftStatus}</div>}
           {projectSkipped && (
             <div className="rounded-lg border border-amber-400/60 bg-amber-500/15 text-amber-800 dark:text-amber-200 p-3 text-xs font-semibold">
               ⏭ Project skipped (−{PROJECT_SKIP_PENALTY.toFixed(1)} marks). Grading is closed;
