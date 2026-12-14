@@ -3,6 +3,13 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-14 — Organization-only assessed sign-in
+
+- **Request:** Remove the student roster requirement while keeping assessed sign-in limited to the configured organization Google Workspace domains.
+- **Changed:** Removed roster lookup and its environment variable. Assessed login requires Google's verified ID token, exact hosted-domain and email-domain match, and uses the stable Google account ID for records. Google supplies the name; students enter a self-reported roll number for the report. The assessed profile route preserves the verified name and validates the roll number. Updated setup, architecture, audit status, and focused identity tests.
+- **Checks:** `npm run test:security` passed 13/13; `npm run build` passed with 0 Astro errors and 0 Astro warnings; `npm run test:build-output` confirmed all 19 pages, no solution artifacts, and Node 24 output. Real organization Google sign-in was not run because OAuth/domain access is not configured locally.
+- **Limit:** Roll numbers are not verified against enrollment records and can be claimed by another organization account. Instructors should identify archived originals by verified Google email and account ID.
+
 ## 2026-12-14 — Phase 5 dependency triage and release verification
 
 - **Request:** Resolve finding 29, verify the completed workflow, add reusable regression checks, reconcile project documentation, and push to the user's `main` repository.

@@ -9,8 +9,21 @@ synthetic students, local reports, and mocked external services where stated.
 No production account, submission, or instructor Drive folder was changed.
 
 The original findings and initial test table below preserve the 13 December
-2026 baseline. Phase updates record subsequent fixes; the Phase 5 section below
-is the current release check and dependency status.
+2026 baseline. Phase updates record subsequent fixes; the organization-only
+update below is the current sign-in policy, and Phase 5 records release checks.
+
+## Organization-only sign-in update — 14 December 2026
+
+The roster requirement was removed at the user's request. Assessed sign-in now
+accepts any Google-verified account whose `hd` claim and email domain both
+exactly match a configured `ORG_ALLOWED_HOSTED_DOMAINS` entry. A missing
+allowlist fails closed. Google's stable `sub`, verified email, and Google name
+identify the student. The student enters a **self-reported** roll number after
+sign-in for the PDF; the server signs it into the session but does not verify
+enrollment ownership. This changes finding 6 from approved roll binding to a
+documented limitation: a student can claim another roll number. Instructors
+should use the verified email and `sub` to identify the archived original.
+Real organization OAuth and deployed behavior remain untested without access.
 
 ## Phase 5 final update — 14 December 2026
 
@@ -22,7 +35,7 @@ is the current release check and dependency status.
 | Regression suite | On Windows, `npm run test:regression`: 27 passed, 0 failed, 1 Linux-only launch test skipped. That launch test separately passed under WSL Linux. Coverage includes approved identity/token checks, blocked network requests and browser-launch cleanup, wrong/correct async exercises, durable ledger rules, source/state mismatch, retries/collisions/archive retrieval, calculator edge cases, FaceGuard retry policy, and a paginated real PDF render. |
 | Build and routes | `npm run build` passed with 0 Astro errors, 0 Astro warnings, and 24 lesson-starter hints. The build emitted known Vite chunk warnings; the adapter stamped Node 18 then `scripts/fix-vercel-runtime.mjs` corrected the generated function to Node 24. `npm run test:build-output` confirmed all 19 built lesson pages, no solution-named artifacts, and `nodejs24.x`. `npm run test:routes` returned HTTP 200 for all 19 routes on the local practice server. |
 | Synthetic browser journey | `npm run test:browser-workflow` passed sign-in, save/rejoin, Exit/re-login, rapid evaluation, final project draft restoration, mocked report download and archived retrieval, and explicit local cleanup. At 1440px and 390px, the test checked header overflow, Next Lesson contrast, browser controls, and keyboard behavior. `npm run test:faceguard-browser` passed with synthetic media. Drive and grader/report endpoints were mocked in the UI journey; separate local Chrome tests exercised grading and PDF rendering. |
-| Live integrations | Not tested. Real organization Google sign-in needs the organization's OAuth client, domain allowlist, and roster. Physical-camera accuracy needs a consented real device. Vercel requires reconnecting its app integration and a preview deployment. Live Drive retrieval/cleanup needs the configured instructor service account and folder; only mocked Drive/Supabase services and dry-run cleanup tests ran. No production data was touched. |
+| Live integrations | Not tested. Real organization Google sign-in needs the organization's OAuth client and domain allowlist. Physical-camera accuracy needs a consented real device. Vercel requires reconnecting its app integration and a preview deployment. Live Drive retrieval/cleanup needs the configured instructor service account and folder; only mocked Drive/Supabase services and dry-run cleanup tests ran. No production data was touched. |
 
 ### Dependency decision and remaining risk
 
@@ -91,12 +104,11 @@ consented real-camera test or live archive cleanup was available.
 
 ## Organization policy update — 14 December 2026
 
-Assessed sign-in now reads `ORG_ALLOWED_HOSTED_DOMAINS` and
-`ORG_STUDENT_ROSTER_JSON`. Any organization can supply its exact Google
-Workspace domains and approved student roster. The original KIIT wording
-below is retained as historical audit context; it is not a current hard-coded
-login restriction. Existing deployments must rename and set the environment
-variables before assessed sign-in will work.
+At this historical checkpoint, assessed sign-in read
+`ORG_ALLOWED_HOSTED_DOMAINS` and `ORG_STUDENT_ROSTER_JSON`. The roster
+requirement was removed by the organization-only sign-in update above. The
+original KIIT wording below remains historical audit context; it is not a
+current hard-coded login restriction.
 
 ## Phase 2 update — 14 December 2026
 
@@ -111,7 +123,7 @@ variables before assessed sign-in will work.
 
 The original finding descriptions below remain as the baseline audit evidence.
 
-## Phase 1 update — 13 December 2026
+## Phase 1 update — 13 December 2026 (historical status)
 
 | Finding | Current status | Evidence and remaining check |
 |---|---|---|

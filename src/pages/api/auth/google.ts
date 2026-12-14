@@ -39,7 +39,7 @@ export const POST: APIRoute = async ({ request }) => {
       }
       const student = approvedGoogleIdentity(payload);
       if (!student) {
-        return new Response(JSON.stringify({ error: 'This Google account is not approved for this assessed lab.' }), {
+        return new Response(JSON.stringify({ error: 'Sign in with a verified Google Workspace account from an allowed organization domain.' }), {
           status: 403, headers: { 'Content-Type': 'application/json' },
         });
       }

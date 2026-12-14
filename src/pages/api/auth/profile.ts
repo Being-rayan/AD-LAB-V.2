@@ -6,11 +6,9 @@ import { ApiLimitError, readJsonLimited } from '../../../lib/api-guard';
 export const prerender = false;
 
 /**
- * Attach/update the student's roll number (and optionally display name) on
- * their signed session. Used by the real-Google flow, where Google provides
- * name/email but no roll number: after sign-in the app asks for the roll
- * number once, then this endpoint re-issues the session token with it baked
- * in, so the PDF report can print it from the verified payload.
+ * Attach a self-reported roll number to a verified Google session. The stable
+ * account identity remains Google's verified sub; the roll number is report
+ * metadata and is not used to approve or identify an assessed account.
  */
 export const POST: APIRoute = async ({ request }) => {
   try {
@@ -23,21 +21,28 @@ export const POST: APIRoute = async ({ request }) => {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    if (!isPracticeMode()) {
-      return new Response(JSON.stringify({ error: 'Assessed student identity is fixed by the approved roster.' }), {
-        status: 403, headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
     const body = await readJsonLimited(request, 4_000);
     const rollNo = String(body?.rollNo || '').trim();
-    if (!rollNo) {
-      return new Response(JSON.stringify({ error: 'Roll number is required' }), {
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(rollNo)) {
+      return new Response(JSON.stringify({ error: 'Enter a valid roll number (letters, numbers, dot, underscore, or hyphen).' }), {
         status: 400,
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    const name = String(body?.name || '').trim() || user.name;
+    const practice = isPracticeMode();
+    if (!practice && (user.mode !== 'assessed' || user.provider !== 'google')) {
+      return new Response(JSON.stringify({ error: 'A verified organization Google account is required.' }), {
+        status: 403, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (!practice && user.rollNo) {
+      return new Response(JSON.stringify({ error: 'Your roll number is already set for this session. Sign in again to update it.' }), {
+        status: 409, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const submittedName = String(body?.name || '').trim();
+    const name = practice ? (submittedName.slice(0, 120) || user.name) : user.name;
 
     const now = Date.now();
     const updated: AuthUser = {

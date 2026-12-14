@@ -3,28 +3,20 @@ export function isPracticeMode(): boolean {
   return (process.env.PUBLIC_LAB_MODE || import.meta.env.PUBLIC_LAB_MODE) === 'practice';
 }
 
-export function approvedStudent(sub: string, email: string, hostedDomain: string | undefined) {
+export function isOrganizationGoogleIdentity(email: string, hostedDomain: string | undefined) {
   const domains = (process.env.ORG_ALLOWED_HOSTED_DOMAINS || '')
     .split(',').map((value) => value.trim().toLowerCase()).filter(Boolean);
-  if (!hostedDomain || !domains.includes(hostedDomain.toLowerCase()) ||
-      !email.toLowerCase().endsWith('@' + hostedDomain.toLowerCase())) return null;
-  try {
-    const roster = JSON.parse(process.env.ORG_STUDENT_ROSTER_JSON || '{}') as Record<string, unknown>;
-    const entry = roster[sub] as { email?: unknown; name?: unknown; rollNo?: unknown } | undefined;
-    if (!entry || typeof entry.email !== 'string' || entry.email.toLowerCase() !== email.toLowerCase() ||
-        typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 120 ||
-        typeof entry.rollNo !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(entry.rollNo)) return null;
-    return { name: entry.name.trim(), rollNo: entry.rollNo.trim() };
-  } catch {
-    return null;
-  }
+  const normalizedHostedDomain = hostedDomain?.trim().toLowerCase();
+  const emailDomain = email.trim().toLowerCase().split('@').at(-1);
+  return Boolean(normalizedHostedDomain && domains.includes(normalizedHostedDomain) &&
+    emailDomain === normalizedHostedDomain);
 }
 
 export function approvedGoogleIdentity(payload: {
   sub?: string; email?: string; email_verified?: boolean; hd?: string; name?: string;
 }) {
   if (!payload.sub || !payload.email || payload.email_verified !== true) return null;
-  return isPracticeMode()
-    ? { name: payload.name || payload.email.split('@')[0], rollNo: undefined }
-    : approvedStudent(payload.sub, payload.email, payload.hd);
+  if (!isPracticeMode() && !isOrganizationGoogleIdentity(payload.email, payload.hd)) return null;
+  const name = payload.name?.trim() || payload.email.split('@')[0];
+  return { name: name.slice(0, 120), rollNo: undefined };
 }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { build } from 'esbuild';
-import { approvedStudent, approvedGoogleIdentity } from '../src/lib/assessment-config.ts';
+import { isOrganizationGoogleIdentity, approvedGoogleIdentity } from '../src/lib/assessment-config.ts';
 import { signPayload, verifySignedPayload } from '../src/lib/server-crypto.ts';
 import { acquireWork, ApiLimitError, readJsonLimited } from '../src/lib/api-guard.ts';
 import { isProjectRequestAllowed } from '../src/lib/grader-network.ts';
@@ -14,29 +14,67 @@ import { isProjectRequestAllowed } from '../src/lib/grader-network.ts';
 process.env.AUTH_SECRET = 'a'.repeat(64);
 process.env.PUBLIC_LAB_MODE = 'practice';
 
-test('approved roster requires exact hosted domain, email, and Google sub', () => {
-  process.env.ORG_ALLOWED_HOSTED_DOMAINS = 'example.org,academy.example';
-  process.env.ORG_STUDENT_ROSTER_JSON = JSON.stringify({
-    'google-1': { email: 'student@example.org', name: 'Student', rollNo: '123' },
-    'google-2': { email: 'student@academy.example', name: 'Second Student', rollNo: '456' },
-  });
-  assert.deepEqual(approvedStudent('google-1', 'student@example.org', 'example.org'),
-    { name: 'Student', rollNo: '123' });
-  assert.equal(approvedStudent('google-1', 'student@example.org.attacker.com', 'example.org'), null);
-  assert.equal(approvedStudent('google-1', 'student@example.org', 'example.org.attacker.com'), null);
-  assert.deepEqual(approvedStudent('google-2', 'student@academy.example', 'academy.example'),
-    { name: 'Second Student', rollNo: '456' });
-  assert.equal(approvedStudent('google-3', 'student@example.org', 'example.org'), null);
-  assert.equal(approvedStudent('google-1', 'student@example.org', 'academy.example'), null);
-  delete process.env.ORG_ALLOWED_HOSTED_DOMAINS;
-  assert.equal(approvedStudent('google-1', 'student@example.org', 'example.org'), null);
-  process.env.ORG_ALLOWED_HOSTED_DOMAINS = 'example.org,academy.example';
+test('assessed sign-in requires an exact verified organization domain without a roster', () => {
+  const previousMode = process.env.PUBLIC_LAB_MODE;
+  const previousDomains = process.env.ORG_ALLOWED_HOSTED_DOMAINS;
+  try {
+    process.env.PUBLIC_LAB_MODE = 'assessed';
+    process.env.ORG_ALLOWED_HOSTED_DOMAINS = 'example.org,academy.example';
+    assert.equal(isOrganizationGoogleIdentity('student@example.org', 'example.org'), true);
+    assert.equal(isOrganizationGoogleIdentity('student@academy.example', 'academy.example'), true);
+    assert.equal(isOrganizationGoogleIdentity('student@example.org.attacker.com', 'example.org'), false);
+    assert.equal(isOrganizationGoogleIdentity('student@example.org', 'example.org.attacker.com'), false);
+    assert.equal(isOrganizationGoogleIdentity('student@example.org', 'academy.example'), false);
+    assert.deepEqual(approvedGoogleIdentity({ sub: 'google-1', email: 'student@example.org',
+      email_verified: true, hd: 'example.org', name: 'Student' }),
+    { name: 'Student', rollNo: undefined });
+    assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@example.org',
+      email_verified: false, hd: 'example.org' }), null);
+    assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@gmail.com',
+      email_verified: true, hd: undefined }), null);
+    delete process.env.ORG_ALLOWED_HOSTED_DOMAINS;
+    assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@example.org',
+      email_verified: true, hd: 'example.org' }), null);
+  } finally {
+    if (previousMode === undefined) delete process.env.PUBLIC_LAB_MODE;
+    else process.env.PUBLIC_LAB_MODE = previousMode;
+    if (previousDomains === undefined) delete process.env.ORG_ALLOWED_HOSTED_DOMAINS;
+    else process.env.ORG_ALLOWED_HOSTED_DOMAINS = previousDomains;
+  }
+});
+
+test('assessed profile keeps Google name and signs a self-reported roll number', async () => {
+  const previousMode = process.env.PUBLIC_LAB_MODE;
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'lab-profile-check-'));
   process.env.PUBLIC_LAB_MODE = 'assessed';
-  assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@example.org',
-    email_verified: false, hd: 'example.org' }), null);
-  assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@gmail.com',
-    email_verified: true, hd: undefined }), null);
-  process.env.PUBLIC_LAB_MODE = 'practice';
+  try {
+    const output = path.join(directory, 'profile.mjs');
+    await build({ entryPoints: ['src/pages/api/auth/profile.ts'], outfile: output,
+      bundle: true, platform: 'node', format: 'esm', packages: 'external' });
+    const { POST: updateProfile } = await import(pathToFileURL(output).href);
+    const now = Date.now();
+    const session = signPayload({ purpose: 'session', mode: 'assessed', sub: 'google-1',
+      email: 'student@example.org', name: 'Google Name', provider: 'google',
+      iat: now, exp: now + 60_000 });
+    const response = await updateProfile({ request: new Request('http://localhost/api/auth/profile', {
+      method: 'POST', headers: { authorization: `Bearer ${session}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Forged Name', rollNo: 'ORG123' }),
+    }) });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.user.name, 'Google Name');
+    assert.equal(result.user.rollNo, 'ORG123');
+    assert.equal(verifySignedPayload(result.sessionToken, 'session').sub, 'google-1');
+    const wrong = await updateProfile({ request: new Request('http://localhost/api/auth/profile', {
+      method: 'POST', headers: { authorization: `Bearer ${session}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ rollNo: 'bad roll' }),
+    }) });
+    assert.equal(wrong.status, 400);
+  } finally {
+    if (previousMode === undefined) delete process.env.PUBLIC_LAB_MODE;
+    else process.env.PUBLIC_LAB_MODE = previousMode;
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('signed token purposes and required fields cannot be exchanged', () => {

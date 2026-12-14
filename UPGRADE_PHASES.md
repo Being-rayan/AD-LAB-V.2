@@ -20,6 +20,10 @@ Every phase must read `AGENTS.md`, `LESSONS.md`, `WORK_LOG.md`, and `AUDIT_REPOR
 
 ### Phase 1 prompt — Identity and server security
 
+Historical prompt: the later organization-only sign-in request removed the
+roster and approved roll binding. Current behavior is documented in
+`AGENTS.md` and `AUDIT_REPORT.md`.
+
 Work in `Being-rayan/AD-LAB-V.2` on the latest source. Complete the identity and server security fixes for audit findings 1, 3, 5, 6, 26, 27, and 28. Preserve the lab's teaching and grading workflow.
 
 1. Enforce organization-based assessed sign-in on the server after Google ID-token verification. Validate audience, verified email, and the exact approved Google Workspace hosted-domain claim; use a configurable exact allowlist rather than suffix matching. Separate demo/practice mode from assessed mode so an accidentally enabled dummy flag cannot grant an assessed session. Bind the account's stable Google `sub` to an approved roll number/name or roster record. Prevent students from changing that binding through the profile route. If the real roster/domain values are unavailable, implement the validation and configuration cleanly, fail closed in assessed mode, and list only the exact deployment values still needed.

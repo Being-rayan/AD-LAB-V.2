@@ -21,7 +21,7 @@ On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`. Open `
 Edit `.env` before starting:
 
 - Set `AUTH_SECRET` to a new random value. Do not use the example placeholder.
-- For assessed use, set `PUBLIC_LAB_MODE=assessed`, `PUBLIC_GOOGLE_CLIENT_ID`, `ORG_ALLOWED_HOSTED_DOMAINS`, and server-only `ORG_STUDENT_ROSTER_JSON` keyed by Google's stable account `sub`. List your organization's exact Google Workspace hosted domains; no institution is built into the app. The roster entry must match the verified email and provide the approved name and roll number. Dummy login is refused in this mode.
+- For assessed use, set `PUBLIC_LAB_MODE=assessed`, `PUBLIC_GOOGLE_CLIENT_ID`, and `ORG_ALLOWED_HOSTED_DOMAINS`. List your organization's exact Google Workspace hosted domains; no institution or student roster is built into the app. Google verifies the account, and the server checks its hosted-domain claim and email domain. The student enters a self-reported roll number after sign-in; it appears on the report but does not approve access or establish identity. Records use Google's stable account `sub`. Dummy login is refused in this mode.
 - Apply both SQL files in `supabase/migrations/` to the lab's Supabase project in filename order, then set server-only `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. They store assessed attempts/skips and reserve one PDF submission per student and lab. Never expose the service role key to the browser.
 - For local practice without Google sign-in, leave the client ID empty and set `PUBLIC_LAB_MODE=practice` and `PUBLIC_ALLOW_DUMMY_LOGIN=true`. This accepts any typed email and does **not** verify student identity.
 - Set `INSTRUCTOR_OVERRIDE_PIN` if instructors need FaceGuard camera overrides.
@@ -60,7 +60,7 @@ The WebContainer starter now uses Vite 6.4.6 and audits clean. The application p
 
 ## Student workflow
 
-1. In assessed mode, sign in with an approved organization Google Workspace account; the approved name and roll number come from the server roster. In practice mode, use Google or dummy sign-in and enter a name and roll number in the profile/demo flow.
+1. In assessed mode, sign in with a verified Google Workspace account from an allowed organization domain, then enter a self-reported roll number. Google supplies the name and stable account ID. In practice mode, use Google or dummy sign-in and enter a name and roll number in the profile/demo flow.
 2. Complete the 19 lessons in order. Eighteen lesson exercises use browser checks; the final calculator project uses a server-side Playwright grader. Passing or skipping a lesson exercise unlocks the next lesson.
 3. Lesson exercises allow **3 free evaluations**. The final project allows **5 free grading attempts**. Each extra attempt deducts **0.1 marks** from the final score. Skipping a lesson exercise deducts **0.2 marks**; skipping the final project deducts **2.0 marks** and gives it a raw score of zero.
 4. A 5/5 raw project score or a project skip is required by the server before PDF submission. The signed grade binds the exact HTML/CSS/JavaScript and official scoring state. The report includes the score, penalties, source, identity, and available FaceGuard evidence. In assessed mode the server archives it before returning it.

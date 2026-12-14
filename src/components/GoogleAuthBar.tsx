@@ -317,8 +317,8 @@ export function GoogleAuthBar() {
             >
               <h2 className="text-xl font-bold text-center m-0">Almost there!</h2>
               <p className="text-sm text-center text-slate-600 mt-2 mb-6">
-                Signed in as {user.email}. Please confirm your name and roll number — they are
-                printed on your final PDF report.
+                Signed in as {user.email}. Enter your roll number for the report. Your Google account
+                remains your verified identity; the roll number is self-reported.
               </p>
               <label className="block text-sm text-slate-700 mb-1" htmlFor="profile-name">
                 Full name
@@ -329,6 +329,7 @@ export function GoogleAuthBar() {
                 required
                 autoFocus
                 value={profileName}
+                disabled={user.mode === 'assessed'}
                 onChange={(e) => setProfileName(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-md border border-slate-300 focus:border-blue-600 focus:ring-1 focus:ring-blue-600 outline-none text-sm mb-4"
               />
@@ -339,11 +340,16 @@ export function GoogleAuthBar() {
                 id="profile-roll"
                 type="text"
                 required
+                maxLength={64}
+                pattern="[A-Za-z0-9._-]{1,64}"
                 placeholder="e.g. 21CS1042"
                 value={profileRollNo}
                 onChange={(e) => setProfileRollNo(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-md border border-slate-300 focus:border-blue-600 focus:ring-1 focus:ring-blue-600 outline-none text-sm"
               />
+              {user.mode === 'assessed' && (
+                <p className="text-xs text-slate-500 mt-2">This roll number is self-reported and does not change your verified Google account identity.</p>
+              )}
               {error && <p className="text-xs text-red-600 mt-2">{error}</p>}
               <div className="flex items-center justify-between mt-6">
                 <button
