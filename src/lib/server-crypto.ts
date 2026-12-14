@@ -41,6 +41,8 @@ export interface SignedGradePayload {
   mode: 'practice' | 'assessed';
   sub: string;
   email: string;
+  sourceHash: string;
+  scoringHash: string;
   /** Raw Playwright project score (server-computed, trusted). */
   score: number;
   maxScore: number;
@@ -111,6 +113,8 @@ export function verifySignedPayload<T>(token: string, purpose: 'session' | 'grad
          (parsed.mode === 'assessed' && (parsed.provider !== 'google' || typeof parsed.rollNo !== 'string' || !parsed.rollNo)))) return null;
     if (purpose === 'grade' &&
         (typeof parsed.email !== 'string' || !parsed.email ||
+         typeof parsed.sourceHash !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.sourceHash) ||
+         typeof parsed.scoringHash !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.scoringHash) ||
          !['practice', 'assessed'].includes(String(parsed.mode)) ||
          typeof parsed.score !== 'number' || !Number.isFinite(parsed.score) || parsed.score < 0 ||
          typeof parsed.maxScore !== 'number' || !Number.isFinite(parsed.maxScore) ||

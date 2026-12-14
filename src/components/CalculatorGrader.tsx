@@ -64,6 +64,7 @@ export function CalculatorGrader() {
   const [gradeToken, setGradeToken] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [alreadySubmitted, setAlreadySubmitted] = useState(false);
+  const [archiveAvailable, setArchiveAvailable] = useState(false);
   const [calcAttempts, setCalcAttempts] = useState(0);
   const [projectSkipped, setProjectSkipped] = useState(false);
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
@@ -74,6 +75,28 @@ export function CalculatorGrader() {
   const gradingRef = useRef(false);
   const submittedRef = useRef(false);
   const gradedFilesRef = useRef<{ [path: string]: string } | null>(null);
+  const stateKey = (sub: string) => `tk_project_grade_v1_${sub}`;
+  const pendingKey = (sub: string, action: string) => `tk_project_pending_v1_${sub}_${action}`;
+  const actionId = (sub: string, action: string) => {
+    const key = pendingKey(sub, action);
+    const existing = localStorage.getItem(key);
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    localStorage.setItem(key, id);
+    return id;
+  };
+
+  const persistGrade = (studentSub: string, nextReport: GradeReport, nextToken: string,
+    files: Record<string, string>) => {
+    localStorage.setItem(stateKey(studentSub), JSON.stringify({ report: nextReport, gradeToken: nextToken, files }));
+  };
+
+  const invalidateGrade = (studentSub: string) => {
+    localStorage.removeItem(stateKey(studentSub));
+    setGradeToken(null);
+    setReport(null);
+    gradedFilesRef.current = null;
+  };
 
   const syncAuth = () => {
     const auth = getAuthState();
@@ -88,6 +111,33 @@ export function CalculatorGrader() {
     window.addEventListener('tk-auth-changed', syncAuth);
     return () => window.removeEventListener('tk-auth-changed', syncAuth);
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(stateKey(user.sub)) || 'null');
+      if (saved?.report && typeof saved.gradeToken === 'string' && saved.files) {
+        setReport(saved.report);
+        setGradeToken(saved.gradeToken);
+        gradedFilesRef.current = saved.files;
+      }
+    } catch { localStorage.removeItem(stateKey(user.sub)); }
+    const onEdit = (event: Event) => {
+      if ((event.target as Element)?.closest?.('.cm-content')) {
+        invalidateGrade(user.sub);
+        localStorage.removeItem(pendingKey(user.sub, 'grade'));
+      }
+    };
+    document.addEventListener('input', onEdit, true);
+    return () => document.removeEventListener('input', onEdit, true);
+  }, [user?.sub]);
+
+  useEffect(() => {
+    if (!user || !sessionToken) return;
+    void fetch('/api/generate-report', {
+      method: 'HEAD', headers: { Authorization: `Bearer ${sessionToken}` }, cache: 'no-store',
+    }).then((response) => setArchiveAvailable(response.ok)).catch(() => {});
+  }, [user?.sub, sessionToken]);
 
   useEffect(() => {
     if (!user) return;
@@ -162,6 +212,7 @@ export function CalculatorGrader() {
     gradingRef.current = true;
     setGrading(true);
     setError('');
+    invalidateGrade(user.sub);
     try {
       // Each Grade submission counts as one turn for this exercise; more
       // than the project allowance in lab-config SCORING deducts per extra turn (all lessons
@@ -172,23 +223,28 @@ export function CalculatorGrader() {
       const js = files['/main.js'] ?? files['main.js'] ?? files['/script.js'] ?? files['script.js'] ?? '';
       gradedFilesRef.current = { 'index.html': html, 'style.css': css, 'main.js': js };
 
+      const eventId = actionId(user.sub, 'grade');
       const res = await fetch('/api/grade-calculator', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ html, css, js, eventId: crypto.randomUUID() }),
+        body: JSON.stringify({ html, css, js, eventId }),
       });
 
       const data = await res.json();
-      if (res.status === 409) setAlreadySubmitted(true);
+      if (res.status === 409 && /already submitted/i.test(data.error || '')) {
+        setAlreadySubmitted(true); setArchiveAvailable(true);
+      }
       if (!res.ok) throw new Error(data.error || 'Playwright grading failed');
+      localStorage.removeItem(pendingKey(user.sub, 'grade'));
 
       if (data.ledgerAuthoritative) setCalcAttempts(Number(data.report.attempts?.['calculator-js'] || 0));
       else setCalcAttempts(recordAttempt(user.sub, 'calculator-js'));
       setReport(data.report);
       setGradeToken(data.gradeToken);
+      persistGrade(user.sub, data.report, data.gradeToken, gradedFilesRef.current || {});
 
       if (data.report.score === data.report.maxScore) {
         markLessonCompleted('calculator-js');
@@ -210,6 +266,7 @@ export function CalculatorGrader() {
     gradingRef.current = true;
     setSkipping(true);
     setError('');
+    invalidateGrade(user.sub);
     try {
       setShowSkipConfirm(false);
       const files = getCurrentEditorFiles(tutorialStore as never, document);
@@ -218,23 +275,28 @@ export function CalculatorGrader() {
       const js = files['/main.js'] ?? files['main.js'] ?? files['/script.js'] ?? files['script.js'] ?? '';
       gradedFilesRef.current = { 'index.html': html, 'style.css': css, 'main.js': js };
 
+      const eventId = actionId(user.sub, 'skip');
       const res = await fetch('/api/grade-calculator', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ html, css, js, skipProject: true, eventId: crypto.randomUUID() }),
+        body: JSON.stringify({ html, css, js, skipProject: true, eventId }),
       });
       const data = await res.json();
-      if (res.status === 409) setAlreadySubmitted(true);
+      if (res.status === 409 && /already submitted/i.test(data.error || '')) {
+        setAlreadySubmitted(true); setArchiveAvailable(true);
+      }
       if (!res.ok) throw new Error(data.error || 'Could not record project skip');
+      localStorage.removeItem(pendingKey(user.sub, 'skip'));
       setProjectSkipped(true);
       markLessonCompleted('calculator-js'); // navigation only; marks use the server ledger
       if (!data.ledgerAuthoritative) recordSkip(user.sub, 'calculator-js');
       if (data.ledgerAuthoritative) setCalcAttempts(Number(data.report.attempts?.['calculator-js'] || 0));
       setReport(data.report);
       setGradeToken(data.gradeToken);
+      persistGrade(user.sub, data.report, data.gradeToken, gradedFilesRef.current || {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not skip project');
     } finally {
@@ -243,8 +305,8 @@ export function CalculatorGrader() {
     }
   };
 
-  const handleDownloadPdf = async () => {
-    if (!user || !sessionToken || !gradeToken) return;
+  const handleDownloadPdf = async (archivedOnly = false) => {
+    if (!user || !sessionToken || (!gradeToken && !archivedOnly)) return;
     setGeneratingPdf(true);
     setError('');
     try {
@@ -272,28 +334,32 @@ export function CalculatorGrader() {
       const cheatEvents = getCheatEvents(user.sub);
 
       const res = await fetch('/api/generate-report', {
-        method: 'POST',
+        method: archivedOnly ? 'GET' : 'POST',
         headers: {
-          'Content-Type': 'application/json',
+          ...(!archivedOnly ? { 'Content-Type': 'application/json' } : {}),
           Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({
+        ...(!archivedOnly ? { body: JSON.stringify({
           gradeToken,
+          requestId: actionId(user.sub, 'submission'),
           completedLessons: completedTitles,
           files: sourceFiles,
           faceImage,
           evidenceSnapshots,
           cheatEvents,
-        }),
+        }) } : {}),
       });
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (res.status === 409) setAlreadySubmitted(true);
+        if (res.status === 409 && /archived submission/i.test(data.error || '')) setAlreadySubmitted(true);
+        if (res.status === 403 && !archivedOnly) invalidateGrade(user.sub);
         throw new Error(data.error || 'Failed to generate PDF report');
       }
 
       const blob = await res.blob();
+      if (res.headers.get('X-Report-Archived') === 'true') setArchiveAvailable(true);
+      localStorage.removeItem(pendingKey(user.sub, 'submission'));
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -301,18 +367,28 @@ export function CalculatorGrader() {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 
-      // Full assignment submitted: wipe all local state (session, progress,
-      // drafts) so the next student on this device starts fresh.
-      submittedRef.current = true;
+      // Keep local work until the student explicitly confirms cleanup.
       setSubmitted(true);
-      clearAllLocalState(user.sub);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'PDF download failed');
+      if (!archivedOnly) {
+        void fetch('/api/generate-report', {
+          method: 'HEAD', headers: { Authorization: `Bearer ${sessionToken}` }, cache: 'no-store',
+        }).then((response) => setArchiveAvailable(response.ok)).catch(() => {});
+      }
     } finally {
       setGeneratingPdf(false);
     }
+  };
+
+  const finishAndClear = () => {
+    if (!user || !submitted) return;
+    submittedRef.current = true;
+    localStorage.removeItem(stateKey(user.sub));
+    for (const action of ['grade', 'skip', 'submission']) localStorage.removeItem(pendingKey(user.sub, action));
+    clearAllLocalState(user.sub);
   };
 
   return (
@@ -320,14 +396,14 @@ export function CalculatorGrader() {
       {alreadySubmitted && (
         <div className="rounded-lg border-2 border-red-500 bg-red-500/10 text-red-700 dark:text-red-300 p-3 text-xs font-bold mb-3">
           ⛔ You have already submitted this lab — your report already exists with the instructor.
-          Further attempts are not allowed.
+          Further grading is closed. Download the archived original below.
         </div>
       )}
       <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 m-0">
         Playwright Automated Grader &amp; PDF Report
       </h3>
       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">
-        Evaluates your live Calculator app in headless Chromium (out of 5) and generates a non-editable, Google-watermarked PDF project report.
+        Evaluates your live Calculator app in headless Chromium (out of 5) and generates a watermarked PDF with viewer editing restrictions. The instructor archive is the trusted original.
         Lesson exercises allow {FREE_ATTEMPTS} free attempts and this project allows{' '}
         {PROJECT_FREE_ATTEMPTS} free attempts — every extra attempt deducts{' '}
         {PENALTY_PER_EXTRA_ATTEMPT.toFixed(1)} marks from your final score. Skipping a lesson exercise deducts{' '}
@@ -339,7 +415,8 @@ export function CalculatorGrader() {
 
       {submitted && (
         <div className="text-sm font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 p-3 rounded-lg mb-4">
-          ✓ Assignment submitted successfully. Your local progress and drafts have been cleared from this device.
+          ✓ Report received. Save the PDF, then clear this device when ready.
+          <button type="button" onClick={finishAndClear} className="ml-3 underline font-bold">Finish and clear this device</button>
         </div>
       )}
 
@@ -399,14 +476,26 @@ export function CalculatorGrader() {
               </button>
             )}
 
-            {report && gradeToken && (report.score === report.maxScore || projectSkipped) && (
+            {projectSkipped && !gradeToken && !archiveAvailable && (
+              <button type="button" onClick={() => void handleSkipProject()} disabled={skipping}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white disabled:opacity-50">
+                {skipping ? 'Recovering…' : 'Recover skipped project report'}
+              </button>
+            )}
+            {archiveAvailable && (
+              <button type="button" onClick={() => void handleDownloadPdf(true)} disabled={generatingPdf}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white disabled:opacity-50">
+                {generatingPdf ? 'Retrieving…' : 'Download archived original'}
+              </button>
+            )}
+            {report && gradeToken && (report.score === report.maxScore || projectSkipped) && !archiveAvailable && (
               <button
                 type="button"
-                onClick={handleDownloadPdf}
+                onClick={() => void handleDownloadPdf(false)}
                 disabled={generatingPdf}
                 className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
               >
-                {generatingPdf ? 'Generating Locked PDF...' : 'Download Non-Editable PDF Report'}
+                {generatingPdf ? 'Preparing report...' : 'Submit and download PDF report'}
               </button>
             )}
             <span className="text-xs text-slate-500 dark:text-slate-400">

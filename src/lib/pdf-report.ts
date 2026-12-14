@@ -108,6 +108,8 @@ export async function generateNonEditableReportPdf(params: {
     email: user.email,
     rollNo: user.rollNo || '',
     score: grade.score,
+    sourceHash: grade.sourceHash,
+    scoringHash: grade.scoringHash,
     penalty,
     skipPenalty,
     skippedCount: skipped.length,
@@ -327,7 +329,7 @@ export async function generateNonEditableReportPdf(params: {
       </table>
 
       <h2 style="font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 10px;">
-        Completed JavaScript &amp; Project Lessons (${completedLessons.length})
+        On-device lesson navigation (self-reported, ${completedLessons.length})
       </h2>
       <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; margin-bottom: 26px;">
         ${lessonBadges}
@@ -514,7 +516,7 @@ export async function generateNonEditableReportPdf(params: {
         )
       );
     } else {
-      const PER_PAGE = 40;
+      const PER_PAGE = 12;
       const pageCount = Math.ceil(cheatEvents.length / PER_PAGE);
       for (let start = 0; start < cheatEvents.length; start += PER_PAGE) {
         const pageNo = Math.floor(start / PER_PAGE) + 1;
@@ -523,7 +525,7 @@ export async function generateNonEditableReportPdf(params: {
           .map((e) => {
             const color = '#b91c1c';
             const label = LABELS[e.type] || e.type;
-            return `<div style="padding:7px 10px; border-bottom:1px solid #e2e8f0; font-size:12px; color:${color};">
+            return `<div style="padding:7px 10px; border-bottom:1px solid #e2e8f0; font-size:12px; overflow-wrap:anywhere; color:${color};">
               <strong>${escapeHtml(label)}</strong> · ${escapeHtml(fmtIST(e.at))}<br />
               <span style="color:${color};">${escapeHtml(e.detail)}</span>
             </div>`;
@@ -554,18 +556,29 @@ export async function generateNonEditableReportPdf(params: {
     await context.route('**/*', (route) => route.abort('blockedbyclient'));
     const page = await context.newPage();
     page.setDefaultTimeout(5_000);
+    const ensureFits = async () => {
+      const fits = await page.evaluate(() => {
+        const content = document.querySelector('.content');
+        return !content || content.getBoundingClientRect().bottom <= 1123 - 24;
+      });
+      if (!fits) throw new ApiLimitError('Report content exceeds a PDF page; shorten the submitted evidence.', 413);
+    };
     await page.setContent(reportHtml, { waitUntil: 'load', timeout: 5_000 });
+    await ensureFits();
     pngPages.push(await page.screenshot({ type: 'png', fullPage: true, timeout: 5_000 }));
     for (const html of appendixPagesHtml) {
       await page.setContent(html, { waitUntil: 'load', timeout: 5_000 });
+      await ensureFits();
       pngPages.push(await page.screenshot({ type: 'png', timeout: 5_000 }));
     }
     for (const html of evidencePagesHtml) {
       await page.setContent(html, { waitUntil: 'load', timeout: 5_000 });
+      await ensureFits();
       pngPages.push(await page.screenshot({ type: 'png', timeout: 5_000 }));
     }
     for (const html of integrityPagesHtml) {
       await page.setContent(html, { waitUntil: 'load', timeout: 5_000 });
+      await ensureFits();
       pngPages.push(await page.screenshot({ type: 'png', timeout: 5_000 }));
     }
   } finally {
@@ -573,7 +586,7 @@ export async function generateNonEditableReportPdf(params: {
     await browser.close();
   }
 
-  // Embed the flattened PNG into a permission-locked PDF so neither watermark nor grade can be edited.
+  // Flatten images and request viewer editing restrictions. This is not a digital signature.
   return new Promise<Buffer>((resolve, reject) => {
     const ownerPassword = crypto.randomBytes(24).toString('hex');
     const doc = new PDFDocument({

@@ -274,15 +274,18 @@ export async function gradeCalculatorWithPlaywright(
     await clearCalc();
     const divZeroOk = await clickSequence([...digitSeq(grading.divZeroDividend), ['/', '÷'], ['0'], ['=']]);
     const divZeroVal = await getDisplayValue();
+    await clearCalc();
+    const duplicateDecimalOk = await clickSequence([['1'], ['.'], ['.'], ['2']]);
+    const duplicateDecimalVal = await getDisplayValue();
+    await clearCalc();
+    const recoveryOk = await clickSequence([['2'], ['+'], ['3'], ['=']]);
+    const recoveryVal = await getDisplayValue();
     const decPassed = decOk && (decVal === decExpected || decVal === `${decExpected}.0`);
     const divZeroSafe =
       divZeroOk &&
-      divZeroVal.length > 0 &&
-      !divZeroVal.toLowerCase().includes('nan') &&
-      (divZeroVal.toLowerCase().includes('err') ||
-        divZeroVal.toLowerCase().includes('inf') ||
-        divZeroVal.toLowerCase().includes('zero'));
-    const c5Pass = decPassed && divZeroSafe && pageErrors.length === 0;
+      divZeroVal.trim().toLowerCase() === 'error';
+    const c5Pass = decPassed && divZeroSafe && duplicateDecimalOk && duplicateDecimalVal === '1.2' &&
+      recoveryOk && recoveryVal === '5' && pageErrors.length === 0;
     criteria.push({
       id: 'edge-cases',
       name: 'Decimals & Division-by-Zero Handling',
@@ -290,8 +293,8 @@ export async function gradeCalculatorWithPlaywright(
       points: c5Pass ? 1 : 0,
       maxPoints: 1,
       details: c5Pass
-        ? `${decA} + ${decB} = ${decExpected} and safe division-by-zero handling passed.`
-        : `${decA}+${decB}="${decVal}" (expected ${decExpected}), ${grading.divZeroDividend}/0="${divZeroVal}", pageErrors=${pageErrors.length}.`,
+        ? `${decA} + ${decB} = ${decExpected}; division by zero shows Error; repeated decimal and Clear recovery passed.`
+        : `${decA}+${decB}="${decVal}" (expected ${decExpected}), ${grading.divZeroDividend}/0="${divZeroVal}" (expected Error), 1..2="${duplicateDecimalVal}" (expected 1.2), after Clear 2+3="${recoveryVal}" (expected 5), pageErrors=${pageErrors.length}.`,
     });
 
     const score = criteria.reduce((sum, c) => sum + c.points, 0);

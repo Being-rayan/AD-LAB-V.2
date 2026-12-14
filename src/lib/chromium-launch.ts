@@ -26,5 +26,6 @@ export async function launchChromium(): Promise<Browser> {
     return browser as unknown as Browser;
   }
   const { chromium } = await import('playwright');
-  return chromium.launch({ headless: true });
+  return chromium.launch({ headless: true,
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 }

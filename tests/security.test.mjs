@@ -43,8 +43,9 @@ test('signed token purposes and required fields cannot be exchanged', () => {
   const now = Date.now();
   const session = signPayload({ purpose: 'session', mode: 'practice', sub: 's', email: 's@example.com',
     name: 'S', provider: 'google-demo', iat: now, exp: now + 60_000 });
+  const hashes = { sourceHash: 'a'.repeat(64), scoringHash: 'b'.repeat(64) };
   const grade = signPayload({ purpose: 'grade', mode: 'practice', sub: 's', email: 's@example.com', score: 5,
-    maxScore: 5, criteria: [], gradedAt: new Date(now).toISOString(), iat: now, exp: now + 60_000 });
+    ...hashes, maxScore: 5, criteria: [], gradedAt: new Date(now).toISOString(), iat: now, exp: now + 60_000 });
   assert.ok(verifySignedPayload(session, 'session'));
   assert.ok(verifySignedPayload(grade, 'grade'));
   assert.equal(verifySignedPayload(grade, 'session'), null);
@@ -54,7 +55,7 @@ test('signed token purposes and required fields cannot be exchanged', () => {
     score: 5, maxScore: 5, criteria: [], gradedAt: new Date(now).toISOString(),
     iat: now, exp: now + 60_000 }), 'grade'), null);
   assert.equal(verifySignedPayload(signPayload({ purpose: 'grade', mode: 'practice', sub: 's', email: 's@example.com',
-    score: 5, maxScore: 5, criteria: [{}], gradedAt: new Date(now).toISOString(),
+    ...hashes, score: 5, maxScore: 5, criteria: [{}], gradedAt: new Date(now).toISOString(),
     iat: now, exp: now + 60_000 }), 'grade'), null);
   assert.equal(verifySignedPayload(signPayload({ purpose: 'session', sub: 's' }), 'session'), null);
   assert.equal(verifySignedPayload(signPayload({ purpose: 'session', exp: now - 1, iat: now - 100,

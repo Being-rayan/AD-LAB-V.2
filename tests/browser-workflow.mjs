@@ -79,7 +79,25 @@ try {
     await page.waitForFunction((expected) => document.querySelector('.cm-content')?.textContent?.includes(expected), marker, { timeout: 10000 });
     assert.match(await page.locator('.cm-content').first().innerText(), new RegExp(marker));
   }
-  console.log('browser workflow: refresh, Exit/re-login, rapid evaluation, final HTML/CSS/JS drafts, 19 routes passed');
+  await page.route('**/api/grade-calculator', async (route) => route.fulfill({ status: 200,
+    contentType: 'application/json', body: JSON.stringify({ report: {
+      score: 5, maxScore: 5, criteria: [], pageErrors: [], gradedAt: new Date().toISOString(),
+      penalty: 0, skipPenalty: 0, totalPenalty: 0, finalScore: 5, attempts: {},
+    }, gradeToken: 'browser-test-grade', ledgerAuthoritative: false }) }));
+  await page.route('**/api/generate-report', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await route.fulfill({ status: 200, contentType: 'application/pdf',
+      headers: { 'X-Report-Archived': 'true' }, body: Buffer.from('%PDF-1.4\n') });
+  });
+  await page.getByRole('button', { name: /Grade Calculator with Playwright/ }).click();
+  await page.getByRole('button', { name: 'Submit and download PDF report' }).click();
+  await page.getByRole('button', { name: 'Finish and clear this device' }).waitFor();
+  assert.ok(await page.evaluate((sub) => localStorage.getItem(`tk_draft_v1_${sub}_calculator-js`), auth.user.sub));
+  await page.getByRole('button', { name: 'Finish and clear this device' }).click();
+  await page.waitForFunction(() => !localStorage.getItem('tk_google_auth_v1'));
+  assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_draft_v1_${sub}_calculator-js`), auth.user.sub), null);
+  assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_project_grade_v1_${sub}`), auth.user.sub), null);
+  console.log('browser workflow: refresh, Exit/re-login, rapid evaluation, final drafts, explicit cleanup, 19 routes passed');
 } finally {
   await browser.close();
 }

@@ -102,3 +102,26 @@ export async function getAssessmentLedger(user: AuthUser): Promise<AssessmentLed
     : [];
   return { attempts, skipped };
 }
+
+export async function claimSubmission(user: AuthUser, requestId: string): Promise<'claimed' | 'busy' | 'archived'> {
+  const status = await rpc<unknown>('claim_lab_submission', {
+    p_lab_id: 'lab-2', p_student_sub: user.sub, p_request_id: requestId,
+  });
+  if (status !== 'claimed' && status !== 'busy' && status !== 'archived')
+    throw new OfficialRecordsUnavailable('Invalid submission reservation result.');
+  return status;
+}
+
+export async function finalizeSubmission(user: AuthUser, requestId: string, fileId: string, sha256: string): Promise<void> {
+  const done = await rpc<unknown>('finalize_lab_submission', {
+    p_lab_id: 'lab-2', p_student_sub: user.sub, p_request_id: requestId,
+    p_drive_file_id: fileId, p_pdf_sha256: sha256,
+  });
+  if (done !== true) throw new OfficialRecordsUnavailable('Submission archive could not be finalized.');
+}
+
+export async function releaseSubmission(user: AuthUser, requestId: string): Promise<void> {
+  await rpc<unknown>('release_lab_submission', {
+    p_lab_id: 'lab-2', p_student_sub: user.sub, p_request_id: requestId,
+  });
+}

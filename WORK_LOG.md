@@ -3,6 +3,14 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-14 — Phase 3 grading and submission recovery
+
+- **Request:** Fix audit findings 7, 8, 10, 14–18, 24, and 25; document, verify, and push to main.
+- **Changed:** The calculator rubric now rejects `Infinity` for division by zero and checks repeated decimals and Clear recovery. Signed grades bind exact HTML/CSS/JavaScript and scoring state; report submission enforces 5/5 or a recorded project skip. Project grade state and request IDs survive reloads. The Drive upload URL is corrected, archive names use the stable Google account ID, a Supabase student/lab claim blocks concurrent duplicates, and the original PDF can be retrieved after a lost response. The student explicitly clears local work after saving the report. PDF evidence paginates and is checked for clipping; an instructor verification script checks the archived PDF SHA-256. Documentation now describes viewer restrictions accurately.
+- **Resolution:** A stale source or changed official ledger requires regrading. Missing archive settings fail assessed mode clearly. Archive retries return the same original, including after the grade token expires. A download click alone does not erase work.
+- **Checks:** `npm run build` passed with 0 Astro check errors; all 19 lessons generated and no solution artifact was found. Six submission tests passed, including collisions, retries, source/state mismatch, expired token, missing archive settings, Drive URL and checksum. Two real Chrome tests passed: correct edge cases scored 5/5 while `Infinity` scored 4/5, and 300 long integrity events rendered across 25 evidence pages without clipping. Browser workflow passed for refresh, Exit/re-login, rapid evaluation, all three project drafts, and explicit final cleanup. Security and lesson workflow tests passed. `git diff --check` passed.
+- **Deployment:** Apply `supabase/migrations/20261214000100_lab_submission_claims.sql` after the assessment-record migration and configure the instructor Drive service account/folder. No live Drive or Supabase account was changed; live assessed archiving and retrieval still need verification after configuration.
+
 ## 2026-12-14 — Make assessed sign-in organization based
 
 - **Request:** Remove the KIIT-specific assessed login configuration so the lab can serve any approved organization.

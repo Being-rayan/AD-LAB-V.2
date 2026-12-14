@@ -6,6 +6,8 @@ import { checkSubmitted } from '../../lib/drive-upload';
 import { signPayload, verifySignedPayload, type AuthUser, type SignedGradePayload } from '../../lib/server-crypto';
 import { acquireWork, ApiLimitError, readJsonLimited } from '../../lib/api-guard';
 import { getAssessmentLedger, officialRecordsConfigured, OfficialRecordsUnavailable, recordAssessmentEvent } from '../../lib/official-records';
+import { sourceFingerprint, scoringFingerprint } from '../../lib/submission-fingerprint';
+import { isDriveConfigured } from '../../lib/drive-upload';
 
 export const prerender = false;
 
@@ -21,6 +23,9 @@ export const POST: APIRoute = async ({ request }) => {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (user.mode === 'assessed' && !isDriveConfigured()) {
+      throw new OfficialRecordsUnavailable('Instructor Drive archive is required for assessed submissions.');
     }
     release = acquireWork('grade', user.sub);
 
@@ -122,6 +127,8 @@ export const POST: APIRoute = async ({ request }) => {
       mode: user.mode,
       sub: user.sub,
       email: user.email,
+      sourceHash: sourceFingerprint({ html, css, js }),
+      scoringHash: scoringFingerprint({ attempts, skipped, penalty, skipPenalty }),
       score: graded.score,
       maxScore: graded.maxScore,
       criteria: graded.criteria,

@@ -3,10 +3,8 @@
  *
  * On final submission the generated PDF report is uploaded to the
  * instructor's Drive folder BEFORE it is returned to the student for
- * download, and the same folder is checked before grading/report
- * generation so a student whose report already exists cannot re-attempt
- * (even from another device/browser — this replaces the old
- * localStorage-only duplicate protection).
+ * download. A stable account/lab filename permits retrieval after a dropped
+ * response, and a database reservation serializes concurrent submissions.
  *
  * Auth: a Google **service account** that the instructor shares (editor)
  * on exactly one folder. Credentials live only in server env vars
@@ -14,17 +12,17 @@
  * never `PUBLIC_*`, so they are never shipped to student browsers.
  * The service account can only access folders/files shared with it.
  *
- * If the env vars are not configured (local dev / demo), every function
- * reports 'unconfigured' and the app behaves exactly as before.
+ * Assessed mode requires these variables. Practice may run without an archive.
  *
  * Vercel load: one files.list + one multipart upload per student, only at
  * final submission — the PDF is already generated server-side.
  */
 import crypto from 'node:crypto';
 
-const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API_BASE = 'https://www.googleapis.com/drive/v3';
+const UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 
 interface DriveConfig {
   email: string;
@@ -48,8 +46,7 @@ export function isDriveConfigured(): boolean {
 
 /** Deterministic submission filename from the VERIFIED session identity. */
 export function submissionFileName(user: { rollNo?: string; sub: string }): string {
-  const base = (user.rollNo || user.sub || 'student').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '');
-  return `${base || 'student'}.pdf`;
+  return `lab-2-${crypto.createHash('sha256').update(user.sub).digest('hex')}.pdf`;
 }
 
 let cachedToken: { value: string; exp: number } | null = null;
@@ -94,38 +91,65 @@ async function getAccessToken(cfg: DriveConfig): Promise<string> {
 }
 
 export type SubmissionState = 'unconfigured' | 'exists' | 'absent';
+export interface ArchivedSubmission { id: string; sha256: string }
+
+export async function findArchivedSubmission(user: { sub: string }): Promise<ArchivedSubmission | null> {
+  const cfg = getDriveConfig();
+  if (!cfg) return null;
+  const token = await getAccessToken(cfg);
+  const name = submissionFileName(user).replace(/'/g, "\\'");
+  const q = `name = '${name}' and '${cfg.folderId}' in parents and trashed = false`;
+  const url = `${API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name,appProperties)&spaces=drive&pageSize=2`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`Drive archive lookup failed (${res.status})`);
+  const data = (await res.json()) as { files?: Array<{ id?: string; appProperties?: Record<string, string> }> };
+  const files = data.files || [];
+  if (files.length > 1) throw new Error('Multiple archived reports exist for this student and lab. Instructor review is required.');
+  const file = files[0];
+  if (file && (file.appProperties?.labId !== 'lab-2' || file.appProperties?.studentSub !== user.sub)) {
+    throw new Error('Archived report identity metadata does not match this student and lab.');
+  }
+  return file?.id ? { id: file.id, sha256: file.appProperties?.sha256 || '' } : null;
+}
+
+export async function downloadArchivedSubmission(file: ArchivedSubmission): Promise<Buffer> {
+  const cfg = getDriveConfig();
+  if (!cfg) throw new Error('Instructor archive is not configured.');
+  const token = await getAccessToken(cfg);
+  const res = await fetch(`${API_BASE}/files/${encodeURIComponent(file.id)}?alt=media`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`Drive archive download failed (${res.status})`);
+  const pdf = Buffer.from(await res.arrayBuffer());
+  if (!file.sha256 || crypto.createHash('sha256').update(pdf).digest('hex') !== file.sha256) {
+    throw new Error('Archived report checksum does not match its stored original.');
+  }
+  return pdf;
+}
 
 /** Is this student's submission PDF already in the instructor's Drive? */
 export async function checkSubmitted(user: { rollNo?: string; sub: string }): Promise<SubmissionState> {
   const cfg = getDriveConfig();
   if (!cfg) return 'unconfigured';
-  const token = await getAccessToken(cfg);
-  const name = submissionFileName(user).replace(/'/g, "\\'");
-  const q = `name = '${name}' and '${cfg.folderId}' in parents and trashed = false`;
-  const url = `${API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&spaces=drive`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) {
-    throw new Error(`Drive duplicate check failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
-  }
-  const data = (await res.json()) as { files?: unknown[] };
-  return Array.isArray(data.files) && data.files.length > 0 ? 'exists' : 'absent';
+  return (await findArchivedSubmission(user)) ? 'exists' : 'absent';
 }
 
 /**
  * Upload the submission PDF to the instructor's folder.
- * Returns false when Drive is unconfigured (caller proceeds as before);
- * throws on API failure so the caller can refuse the download rather
- * than lose the submission record.
+ * Returns null when Drive is unconfigured in practice mode. Throws on API
+ * failure so the caller can preserve the student's work for a retry.
  */
 export async function uploadSubmission(
   user: { rollNo?: string; sub: string },
   pdf: Buffer
-): Promise<boolean> {
+): Promise<ArchivedSubmission | null> {
   const cfg = getDriveConfig();
-  if (!cfg) return false;
+  if (!cfg) return null;
   const token = await getAccessToken(cfg);
   const boundary = `----labreport${crypto.randomBytes(12).toString('hex')}`;
-  const metadata = JSON.stringify({ name: submissionFileName(user), parents: [cfg.folderId] });
+  const sha256 = crypto.createHash('sha256').update(pdf).digest('hex');
+  const metadata = JSON.stringify({ name: submissionFileName(user), parents: [cfg.folderId],
+    appProperties: { labId: 'lab-2', studentSub: user.sub, sha256 } });
   const body = Buffer.concat([
     Buffer.from(
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
@@ -134,7 +158,7 @@ export async function uploadSubmission(
     pdf,
     Buffer.from(`\r\n--${boundary}--\r\n`),
   ]);
-  const res = await fetch(`${API_BASE}/files?uploadType=multipart&fields=id,name`, {
+  const res = await fetch(`${UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,appProperties`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -146,5 +170,7 @@ export async function uploadSubmission(
   if (!res.ok) {
     throw new Error(`Drive upload failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
   }
-  return true;
+  const data = (await res.json()) as { id?: string };
+  if (!data.id) throw new Error('Drive upload returned no file id.');
+  return { id: data.id, sha256 };
 }

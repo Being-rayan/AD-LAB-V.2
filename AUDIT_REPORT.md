@@ -8,6 +8,23 @@ below as current. Tests used isolated browser profiles,
 synthetic students, local reports, and mocked external services where stated.
 No production account, submission, or instructor Drive folder was changed.
 
+## Phase 3 update — 14 December 2026
+
+The descriptions below remain the baseline audit. Findings 7, 8, 10, 14–18,
+24, and 25 now have local fixes and regression checks:
+
+| Findings | Current status | Evidence and deployment limit |
+|---|---|---|
+| 7 — graded source binding | Implemented locally | The signed grade includes canonical HTML/CSS/JavaScript and scoring fingerprints. The report route rejects changed source or stale official ledger state. Expired grade tokens fail for new submissions. |
+| 8 — server submission rule | Implemented locally | The report route rejects scores below 5/5 unless the signed grade records a project skip. |
+| 10 — calculator edge cases | Implemented locally | A real Chrome test scored a correct calculator 5/5 and an otherwise identical calculator showing `Infinity` for division by zero 4/5. The rubric also checks a repeated decimal and recovery after Clear. |
+| 14–18 — skip, archive, download recovery | Implemented in code; live services pending | Project skip and grading use idempotent event IDs; grade/report state and all three source files survive reload. The Drive upload uses `/upload/drive/v3/files`, stores a stable account/lab filename plus SHA-256 metadata, and allows authenticated retrieval of the verified original. A Supabase student/lab claim prevents cross-instance duplicate uploads; local tests covered simultaneous requests, retries, and a dropped-response scenario. Apply the new submission-claims migration and configure Drive/Supabase before assessed use. No live Drive or Supabase project was changed. |
+| 24 — PDF evidence pagination | Implemented locally | Integrity evidence is paginated and measured for overflow; a real Chrome test rendered the maximum 300 long events across 25 integrity pages without clipping. The 30-page render cap still rejects oversized combined source/evidence rather than silently clipping it. |
+| 25 — PDF editing restrictions | Implemented locally | Student copy describes viewer editing restrictions accurately. The visible PDF verification hash covers the source/scoring fingerprints, while an instructor can verify the original Drive PDF and SHA-256 with `scripts/verify-archive.mjs`. Viewer restrictions are not tamper-proof or a digital signature. |
+
+The browser no longer clears student work on a download click. The student
+must explicitly select **Finish and clear this device** after saving the PDF.
+
 ## Organization policy update — 14 December 2026
 
 Assessed sign-in now reads `ORG_ALLOWED_HOSTED_DOMAINS` and

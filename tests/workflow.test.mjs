@@ -9,7 +9,14 @@ import { build } from 'esbuild';
 const directory = await mkdtemp(path.join(os.tmpdir(), 'lab-workflow-'));
 const bundled = async (entry, name) => {
   const outfile = path.join(directory, `${name}.mjs`);
-  await build({ entryPoints: [entry], outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external' });
+  await build({ entryPoints: [entry], outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external',
+    plugins: name === 'grade' ? [{ name: 'mock-archive', setup(builder) {
+      builder.onResolve({ filter: /\/drive-upload$/ }, (args) => ({ path: args.path, namespace: 'mock-archive' }));
+      builder.onLoad({ filter: /.*/, namespace: 'mock-archive' }, () => ({ loader: 'js', contents: `
+        export const isDriveConfigured = () => true;
+        export const checkSubmitted = async () => 'absent';
+      ` }));
+    } }] : [] });
   return import(pathToFileURL(outfile).href);
 };
 const entry = path.join(directory, 'exercise-entry.ts');
@@ -73,9 +80,12 @@ test('assessed skip score comes from durable ledger, not browser counts', async 
   process.env.PUBLIC_LAB_MODE = 'assessed';
   process.env.AUTH_SECRET = 'x'.repeat(64);
   let ledgerReads = 0;
+  let skipWrites = 0;
   globalThis.fetch = async (url) => {
-    if (url.endsWith('record_lab_assessment_event'))
+    if (url.endsWith('record_lab_assessment_event')) {
+      skipWrites++;
       return new Response(JSON.stringify({ attempt_count: 0, is_skipped: true }), { status: 200 });
+    }
     if (url.endsWith('get_lab_assessment_ledger')) {
       ledgerReads++;
       return new Response(JSON.stringify({ attempts: { promises: 5 },
@@ -100,6 +110,12 @@ test('assessed skip score comes from durable ledger, not browser counts', async 
     assert.equal(data.report.penalty, 0.2);
     assert.equal(data.report.skipPenalty, 2.2);
     assert.equal(data.report.finalScore, 0);
+    const retry = await gradeRoute.POST({ request: new Request('http://localhost/api/grade-calculator', {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ eventId: crypto.randomUUID(), skipProject: true }),
+    }) });
+    assert.equal(retry.status, 200);
+    assert.equal(skipWrites, 1);
   } finally {
     globalThis.fetch = oldFetch;
     for (const [name, value] of [['SUPABASE_URL', oldUrl], ['SUPABASE_SERVICE_ROLE_KEY', oldKey],
