@@ -6,6 +6,7 @@ import { acquireWork, ApiLimitError, readJsonLimited } from '../../lib/api-guard
 import { claimSubmission, finalizeSubmission, getAssessmentLedger, officialRecordsConfigured, OfficialRecordsUnavailable, releaseSubmission } from '../../lib/official-records';
 import { sourceFingerprint, scoringFingerprint } from '../../lib/submission-fingerprint';
 import { CURRICULUM_LESSONS } from '../../lib/curriculum';
+import { retainFaceEvidence } from '../../lib/evidence-retention';
 
 export const prerender = false;
 
@@ -148,30 +149,12 @@ export const POST: APIRoute = async ({ request }) => {
       /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(v) &&
       v.length <= 400_000;
     const faceImage = isJpegDataUrl(body?.faceImage) ? body.faceImage : null;
-    const validKinds = new Set(['enroll', 'violation', 'final', 'override']);
-    const evidenceSnapshots: { at: string; kind: string; reason?: string; image: string | null }[] = [];
-    if (Array.isArray(body?.evidenceSnapshots)) {
-      for (const s of body.evidenceSnapshots.slice(0, 8)) {
-        const rec = s as { at?: unknown; kind?: unknown; reason?: unknown; image?: unknown };
-        const kind = String(rec?.kind || 'violation');
-        evidenceSnapshots.push({
-          at: String(rec?.at || '').slice(0, 40),
-          kind: validKinds.has(kind) ? kind : 'violation',
-          reason: rec?.reason ? String(rec.reason).slice(0, 200) : undefined,
-          image: isJpegDataUrl(rec?.image) ? rec.image : null,
-        });
-      }
-    }
+    const evidenceSnapshots = retainFaceEvidence(body?.evidenceSnapshots);
 
-    // Integrity ("possible cheat") events (client-recorded, capped):
-    // sanitized to known types with bounded strings; rendered in red at
-    // the end of the PDF for instructor review.
-    // Only genuinely suspicious types are accepted (different person, phone,
-    // camera change, remote-access indicators). Routine re-verification
-    // results are never logged client-side; anything else from older
-    // clients is filtered out here.
+    // Face signals and uncertain offline typing observations are client
+    // records for instructor review only. They never affect marks.
     const validCheatTypes = new Set([
-      'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag', 'screenshot-attempt',
+      'face-mismatch', 'phone-detected', 'camera-change', 'offline-typing-change',
     ]);
     const cheatEvents: { at: string; type: string; detail: string }[] = [];
     if (Array.isArray(body?.cheatEvents)) {

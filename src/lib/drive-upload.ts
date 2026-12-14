@@ -93,6 +93,93 @@ async function getAccessToken(cfg: DriveConfig): Promise<string> {
 export type SubmissionState = 'unconfigured' | 'exists' | 'absent';
 export interface ArchivedSubmission { id: string; sha256: string }
 
+export interface ExpiredArchiveCandidate {
+  id: string;
+  name: string;
+  createdTime: string;
+  studentSub: string;
+}
+
+function retentionCutoff(days = Number(process.env.DRIVE_RETENTION_DAYS || 180)): Date {
+  if (!Number.isInteger(days) || days < 30 || days > 3650) {
+    throw new Error('DRIVE_RETENTION_DAYS must be a whole number from 30 through 3650.');
+  }
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+}
+
+/** Find only this lab's archived PDFs older than the configured retention. */
+export async function listExpiredArchiveSubmissions(
+  days = Number(process.env.DRIVE_RETENTION_DAYS || 180),
+): Promise<ExpiredArchiveCandidate[]> {
+  const cfg = getDriveConfig();
+  if (!cfg) throw new Error('Instructor Drive archive is not configured.');
+  const cutoff = retentionCutoff(days);
+  const token = await getAccessToken(cfg);
+  const q = `'${cfg.folderId}' in parents and trashed = false`;
+  const candidates: ExpiredArchiveCandidate[] = [];
+  let pageToken = '';
+  do {
+    const url = new URL(`${API_BASE}/files`);
+    url.searchParams.set('q', q);
+    url.searchParams.set('fields', 'nextPageToken,files(id,name,mimeType,createdTime,parents,appProperties)');
+    url.searchParams.set('spaces', 'drive');
+    url.searchParams.set('pageSize', '1000');
+    if (pageToken) url.searchParams.set('pageToken', pageToken);
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!response.ok) throw new Error(`Drive retention scan failed (${response.status}).`);
+    const data = await response.json() as {
+      nextPageToken?: string;
+      files?: Array<{ id?: string; name?: string; mimeType?: string; createdTime?: string; parents?: string[]; appProperties?: Record<string, string> }>;
+    };
+    for (const file of data.files || []) {
+      const studentSub = file.appProperties?.studentSub;
+      const created = Date.parse(file.createdTime || '');
+      if (!file.id || file.mimeType !== 'application/pdf' || !studentSub || file.appProperties?.labId !== 'lab-2' ||
+          file.name !== submissionFileName({ sub: studentSub }) ||
+          !file.parents?.includes(cfg.folderId) || !Number.isFinite(created) || created >= cutoff.getTime()) continue;
+      candidates.push({ id: file.id, name: file.name, createdTime: new Date(created).toISOString(), studentSub });
+    }
+    pageToken = data.nextPageToken || '';
+  } while (pageToken);
+  return candidates;
+}
+
+/** Move validated expired originals to Drive Trash; default caller mode is dry-run. */
+export async function pruneExpiredArchiveSubmissions(
+  options: { days?: number; apply?: boolean } = {},
+): Promise<{ candidates: ExpiredArchiveCandidate[]; trashed: number }> {
+  const days = options.days ?? Number(process.env.DRIVE_RETENTION_DAYS || 180);
+  const cutoff = retentionCutoff(days);
+  const cfg = getDriveConfig();
+  if (!cfg) throw new Error('Instructor Drive archive is not configured.');
+  const candidates = await listExpiredArchiveSubmissions(days);
+  if (!options.apply) return { candidates, trashed: 0 };
+  const token = await getAccessToken(cfg);
+  let trashed = 0;
+  for (const candidate of candidates) {
+    const detailResponse = await fetch(`${API_BASE}/files/${encodeURIComponent(candidate.id)}?fields=id,name,mimeType,createdTime,parents,trashed,appProperties`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!detailResponse.ok) throw new Error(`Could not recheck archive ${candidate.id} (${detailResponse.status}).`);
+    const detail = await detailResponse.json() as {
+      id?: string; name?: string; mimeType?: string; createdTime?: string; parents?: string[]; trashed?: boolean; appProperties?: Record<string, string>;
+    };
+    const created = Date.parse(detail.createdTime || '');
+    if (detail.id !== candidate.id || detail.name !== candidate.name || detail.mimeType !== 'application/pdf' || detail.trashed ||
+        detail.appProperties?.labId !== 'lab-2' || detail.appProperties?.studentSub !== candidate.studentSub ||
+        detail.name !== submissionFileName({ sub: candidate.studentSub }) ||
+        !detail.parents?.includes(cfg.folderId) || !Number.isFinite(created) || created >= cutoff.getTime()) continue;
+    const response = await fetch(`${API_BASE}/files/${encodeURIComponent(candidate.id)}?fields=id,trashed`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    });
+    if (!response.ok) throw new Error(`Could not move expired archive ${candidate.id} to Drive Trash (${response.status}).`);
+    trashed += 1;
+  }
+  return { candidates, trashed };
+}
+
 export async function findArchivedSubmission(user: { sub: string }): Promise<ArchivedSubmission | null> {
   const cfg = getDriveConfig();
   if (!cfg) return null;

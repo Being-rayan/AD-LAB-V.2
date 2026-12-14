@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addFaceSnapshot,
+  clearFaceOverride,
+  cleanupExpiredFaceData,
   getAuthState,
   getFaceDescriptors,
-  hasFaceOverride,
+  getFaceOverrideToken,
+  hasFaceConsent,
   saveFaceDescriptors,
   recordCheatEvent,
   saveFaceImage,
+  setFaceConsent,
   setFaceOverride,
+  touchFaceData,
   type CheatEventType,
   type ClientUser,
 } from '../lib/client-auth';
 import { captureFaceSnapshot, getFaceVideo, registerFaceVideo } from '../lib/face-capture';
-import { enterAppFullscreen } from '../lib/fullscreen';
-import { generateTypedCode, TYPED_CODE_ATTEMPTS } from '../lib/face-guard';
+import { generateTypedCode, resetFaceModels, TYPED_CODE_ATTEMPTS, type ProminentFace } from '../lib/face-guard';
 
 /**
  * FaceGuard — client-side only face monitoring (see AGENTS.md §6).
@@ -38,7 +42,30 @@ import { generateTypedCode, TYPED_CODE_ATTEMPTS } from '../lib/face-guard';
  */
 const ENABLED = import.meta.env.PUBLIC_FACE_GUARD !== 'false';
 
-type Phase = 'off' | 'starting' | 'enroll' | 'monitoring' | 'challenge' | 'violation' | 'error';
+type Phase = 'off' | 'consent' | 'starting' | 'enroll' | 'monitoring' | 'challenge' | 'violation' | 'error';
+
+function cameraErrorMessage(error: unknown): string {
+  const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError')
+    return 'Camera permission was denied. Allow camera access in your browser settings, then retry.';
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError')
+    return 'No camera was found. Connect a camera or ask your instructor for an override.';
+  if (name === 'NotReadableError' || name === 'TrackStartError')
+    return 'The camera is busy in another app. Close that app and retry.';
+  if (name === 'SecurityError')
+    return 'Camera access requires HTTPS or localhost. Open the lab securely and retry.';
+  return error instanceof Error ? error.message : 'Camera could not start. Check its connection and permission, then retry.';
+}
+
+function setPhoneModelState(state: 'idle' | 'loading' | 'ready' | 'unavailable'): void {
+  (window as unknown as { __tkPhoneModelState?: string }).__tkPhoneModelState = state;
+}
+
+async function detectFace(fg: any, video: HTMLVideoElement, faceapi: any): Promise<ProminentFace | null> {
+  const result = await fg.detectProminentFaceWithStatus(video, faceapi);
+  if (result.error) throw new Error('Face detection is temporarily unavailable. Please retry the camera.');
+  return result.face;
+}
 
 export function FaceGuard() {
   const [user, setUser] = useState<ClientUser | null>(null);
@@ -56,6 +83,9 @@ export function FaceGuard() {
   const [pinError, setPinError] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [canRestartEnrollment, setCanRestartEnrollment] = useState(false);
+  const [overrideRevision, setOverrideRevision] = useState(0);
+  const [phoneNotice, setPhoneNotice] = useState('');
 
   const phaseRef = useRef<Phase>('off');
   const streamRef = useRef<MediaStream | null>(null);
@@ -70,12 +100,17 @@ export function FaceGuard() {
   const monitorTimerRef = useRef<number | null>(null);
   const challengeTimerRef = useRef<number | null>(null);
   const busyRef = useRef(false);
+  const overrideTimerRef = useRef<number | null>(null);
 
   const go = useCallback((p: Phase) => {
     phaseRef.current = p;
     // Shared with InternetOffCheck so spot checks never start mid-challenge.
     (window as unknown as { __tkFaceGuardPhase?: Phase }).__tkFaceGuardPhase = p;
     setPhase(p);
+  }, []);
+
+  useEffect(() => {
+    cleanupExpiredFaceData();
   }, []);
 
   useEffect(() => {
@@ -242,7 +277,15 @@ export function FaceGuard() {
         let matched = false;
         let sawFace = false;
         for (let i = 0; i < 8 && !matched; i++) {
-          const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+          let face: ProminentFace | null;
+          try {
+            face = await detectFace(fg, video, faceapiRef.current);
+          } catch {
+            stopCamera();
+            setStatusMsg('Face detection is temporarily unavailable. Your face was not evaluated. Retry the camera when ready.');
+            go('error');
+            return;
+          }
           if (face) {
             sawFace = true;
             if (stored.length > 0 && fg.minDescriptorDistance(face.descriptor, stored) <= fg.MATCH_THRESHOLD) matched = true;
@@ -261,7 +304,7 @@ export function FaceGuard() {
       }
     }, delay);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [go, triggerViolation]);
+  }, [go, stopCamera, triggerViolation]);
 
   const enterMonitoring = useCallback(
     (sub: string) => {
@@ -270,12 +313,23 @@ export function FaceGuard() {
       // Lazy phone-model load (see init): by now enrollment has initialized
       // face-api's backend, so importing tfjs 3.21 cannot cross-wire it.
       if (!phoneModelRef.current && fgRef.current) {
+        setPhoneNotice('');
+        setPhoneModelState('loading');
         fgRef.current
           .loadPhoneModel()
           .then((m: any) => {
             phoneModelRef.current = m;
+            setPhoneModelState('ready');
           })
-          .catch(() => null);
+          .catch(() => {
+            phoneModelRef.current = null;
+            setPhoneModelState('unavailable');
+            setPhoneNotice('Phone detection is temporarily unavailable; face checks continue. No mark is affected.');
+          });
+      } else if (phoneModelRef.current) {
+        setPhoneModelState('ready');
+      } else {
+        setPhoneModelState('unavailable');
       }
       if (monitorTimerRef.current) window.clearInterval(monitorTimerRef.current);
       monitorTimerRef.current = window.setInterval(async () => {
@@ -286,7 +340,7 @@ export function FaceGuard() {
         busyRef.current = true;
         tickCountRef.current += 1;
         try {
-          const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+          const face = await detectFace(fg, video, faceapiRef.current);
           // Shared with InternetOffCheck (face-presence sampling). Local-only.
           (window as unknown as { __tkFacePresent?: boolean }).__tkFacePresent = !!face;
           const c = countersRef.current;
@@ -341,13 +395,18 @@ export function FaceGuard() {
               c.phone = 0;
             }
           }
+        } catch {
+          setStatusMsg('Face detection is temporarily unavailable. Your face was not evaluated. Retry the camera when ready.');
+          setPhoneModelState('idle');
+          stopCamera();
+          go('error');
         } finally {
           busyRef.current = false;
         }
       }, 3000);
       scheduleRandomChallenge();
     },
-    [go, scheduleRandomChallenge, triggerViolation]
+    [go, scheduleRandomChallenge, stopCamera, triggerViolation]
   );
 
   const runLiveness = useCallback(async (): Promise<boolean> => {
@@ -362,6 +421,7 @@ export function FaceGuard() {
       setChallengeMsg('');
       const live = await runLiveness();
       if (!live) {
+        setCanRestartEnrollment(getFaceDescriptors(sub).length === 0);
         setViolationReason('We could not verify you are present. Please type the code shown and try again.');
         go('violation');
         return false;
@@ -373,11 +433,12 @@ export function FaceGuard() {
       const samples: number[][] = [];
       const deadline = Date.now() + 15_000;
       while (samples.length < 6 && Date.now() < deadline) {
-        const candidate = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+        const candidate = await detectFace(fg, video, faceapiRef.current);
         if (candidate && fg.isFacingScreen(candidate)) samples.push(candidate.descriptor);
         if (samples.length < 6) await new Promise((r) => setTimeout(r, 250));
       }
       if (samples.length === 0) {
+        setCanRestartEnrollment(getFaceDescriptors(sub).length === 0);
         setViolationReason('No face could be detected. Please sit in front of the camera in good light. Look directly at the camera.');
         go('violation');
         return false;
@@ -404,10 +465,15 @@ export function FaceGuard() {
 
   const init = useCallback(
     async (sub: string) => {
+      setCanRestartEnrollment(false);
+      setPhoneModelState('idle');
       go('starting');
       setStatusMsg('Starting camera and face detection…');
       setPinError('');
       try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('This browser does not provide camera access. Use a current browser over HTTPS or localhost, then retry.');
+        }
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
           audio: false,
@@ -422,7 +488,11 @@ export function FaceGuard() {
         if (track && fg.isVirtualCameraLabel(track.label || '')) {
           throw new Error('A virtual camera was detected. Please use a real webcam for the lab, or ask your instructor for an override.');
         }
-        faceapiRef.current = await fg.loadFaceModels();
+        try {
+          faceapiRef.current = await fg.loadFaceModels();
+        } catch {
+          throw new Error('Face detection models could not load. Check the connection and retry; no face check was performed.');
+        }
         // Phone model loads lazily in enterMonitoring (after enrollment):
         // importing tfjs 3.21 before face-api's 1.7 backend is initialized
         // cross-wires the engines and breaks face detection in prod.
@@ -446,7 +516,7 @@ export function FaceGuard() {
           let bestDistance = Infinity;
           if (live) {
             for (let i = 0; i < 15; i++) {
-              const candidate = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+              const candidate = await detectFace(fg, video, faceapiRef.current);
               if (candidate) {
                 const d = fg.minDescriptorDistance(candidate.descriptor, existing);
                 if (d < bestDistance) {
@@ -488,15 +558,14 @@ export function FaceGuard() {
         const enrolled = await enrollFresh(sub, video);
         if (enrolled) enterMonitoring(sub);
       } catch (err) {
-        setStatusMsg(
-          err instanceof Error
-            ? err.message
-            : 'Camera/face detection failed to start. Check camera permission, or ask your instructor for an override.'
-        );
+        setStatusMsg(cameraErrorMessage(err));
+        setPhoneModelState('idle');
+        stopCamera();
+        setCanRestartEnrollment(getFaceDescriptors(sub).length === 0);
         go('error');
       }
     },
-    [enrollFresh, enterMonitoring, go, recordEvidence, runLiveness, waitForVideo]
+    [enrollFresh, enterMonitoring, go, recordEvidence, runLiveness, stopCamera, waitForVideo]
   );
 
   useEffect(() => {
@@ -509,22 +578,63 @@ export function FaceGuard() {
         console.info('[FaceGuard] waiting for roll number (profile step incomplete)');
       }
       startedForRef.current = null;
+      setPhoneModelState('idle');
       stopCamera();
       go('off');
       return;
     }
-    if (hasFaceOverride(user.sub)) {
-      console.info('[FaceGuard] instructor override active — monitoring bypassed');
-      startedForRef.current = user.sub;
-      go('off');
-      return;
-    }
-    if (startedForRef.current !== user.sub) {
-      console.info('[FaceGuard] starting camera + face enrollment for signed-in student');
-      startedForRef.current = user.sub;
-      void init(user.sub);
-    }
-  }, [user?.sub, user?.rollNo, ENABLED, go, init, stopCamera]);
+    let cancelled = false;
+    if (overrideTimerRef.current) window.clearTimeout(overrideTimerRef.current);
+    const start = async () => {
+      const localToken = getFaceOverrideToken(user.sub);
+      if (localToken) {
+        try {
+          const sessionToken = getAuthState().sessionToken;
+          const response = await fetch('/api/auth/override/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken || ''}` },
+            body: JSON.stringify({ overrideToken: localToken }),
+            cache: 'no-store',
+          });
+          const data = await response.json();
+          if (!cancelled && response.ok && data.valid === true && Number(data.exp) > Date.now()) {
+            console.info('[FaceGuard] server-verified instructor override active');
+            startedForRef.current = user.sub;
+            setPhoneModelState('unavailable');
+            stopCamera();
+            go('off');
+            overrideTimerRef.current = window.setTimeout(
+              () => setOverrideRevision((value) => value + 1),
+              Math.max(1000, Math.min(30_000, Number(data.exp) - Date.now())),
+            );
+            return;
+          }
+        } catch {
+          // A local token never grants access if server verification fails.
+        }
+        clearFaceOverride(user.sub);
+      }
+      if (cancelled) return;
+      const consented = hasFaceConsent(user.sub);
+      if (!consented) {
+        startedForRef.current = null;
+        stopCamera();
+        go('consent');
+        return;
+      }
+      if (startedForRef.current !== user.sub || phaseRef.current === 'off') {
+        console.info('[FaceGuard] starting camera + face enrollment for signed-in student');
+        startedForRef.current = user.sub;
+        void init(user.sub);
+      }
+    };
+    void start();
+    return () => {
+      cancelled = true;
+      if (overrideTimerRef.current) window.clearTimeout(overrideTimerRef.current);
+      overrideTimerRef.current = null;
+    };
+  }, [user?.sub, user?.rollNo, ENABLED, overrideRevision, go, init, stopCamera]);
 
   // Camera device switch mid-session -> violation.
   useEffect(() => {
@@ -565,7 +675,7 @@ export function FaceGuard() {
       let confirmations = 0;
       const deadline = Date.now() + 12_000;
       while (confirmations < 2 && Date.now() < deadline) {
-        const face = await fg.detectProminentFace(video, faceapiRef.current).catch(() => null);
+        const face = await detectFace(fg, video, faceapiRef.current);
         if (face && stored.length > 0) {
           const dist = fg.minDescriptorDistance(face.descriptor, stored);
           const phone = phoneModelRef.current
@@ -585,7 +695,10 @@ export function FaceGuard() {
       }
       setViolationReason('');
       enterMonitoring(sub);
-      void enterAppFullscreen();
+    } catch {
+      stopCamera();
+      setStatusMsg('Face detection is temporarily unavailable. Your face was not evaluated. Retry the camera when ready.');
+      go('error');
     } finally {
       setBusy(false);
     }
@@ -605,13 +718,22 @@ export function FaceGuard() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Override failed');
+      const sessionToken = getAuthState().sessionToken;
+      const verifyResponse = await fetch('/api/auth/override/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken || ''}` },
+        body: JSON.stringify({ overrideToken: data.overrideToken }),
+        cache: 'no-store',
+      });
+      const verified = await verifyResponse.json().catch(() => ({}));
+      if (!verifyResponse.ok || verified.valid !== true || Number(verified.exp) <= Date.now())
+        throw new Error(verified.error || 'Instructor override could not be verified.');
       setFaceOverride(sub, data.overrideToken, data.exp);
       recordEvidence(sub, 'override', 'Instructor override used');
       setPin('');
       setShowPin(false);
       stopCamera();
-      go('off');
-      void enterAppFullscreen();
+      setOverrideRevision((value) => value + 1);
     } catch (err) {
       setPinError(err instanceof Error ? err.message : 'Override failed');
     } finally {
@@ -622,10 +744,50 @@ export function FaceGuard() {
   const handleRetry = () => {
     const sub = startedForRef.current;
     stopCamera();
-    go('off');
     if (sub) {
       startedForRef.current = sub;
+      resetFaceModels();
       void init(sub);
+    }
+  };
+
+  const handleAcceptConsent = () => {
+    if (!user?.sub) return;
+    setFaceConsent(user.sub);
+    touchFaceData(user.sub);
+    startedForRef.current = user.sub;
+    void init(user.sub);
+  };
+
+  const handleRestartEnrollment = () => {
+    const sub = startedForRef.current || user?.sub;
+    if (!sub || getFaceDescriptors(sub).length > 0) {
+      setCanRestartEnrollment(false);
+      setViolationReason('An existing face profile must be re-verified. It cannot be replaced from this screen.');
+      return;
+    }
+    stopCamera();
+    resetFaceModels();
+    startedForRef.current = sub;
+    void init(sub);
+  };
+
+  const retryPhoneDetection = async () => {
+    const offlinePhase = (window as unknown as { __tkInternetCheckPhase?: string | null }).__tkInternetCheckPhase;
+    if (!navigator.onLine || offlinePhase) {
+      setPhoneNotice('Connect to the internet after this check before retrying phone detection. Face matching continues.');
+      return;
+    }
+    setPhoneNotice('Loading the phone detection model…');
+    setPhoneModelState('loading');
+    try {
+      phoneModelRef.current = await fgRef.current.loadPhoneModel();
+      setPhoneModelState('ready');
+      setPhoneNotice('');
+    } catch {
+      phoneModelRef.current = null;
+      setPhoneModelState('unavailable');
+      setPhoneNotice('Phone detection model is unavailable. Face matching continues; no mark is affected.');
     }
   };
 
@@ -712,6 +874,31 @@ export function FaceGuard() {
         </div>
       )}
 
+      {phase === 'monitoring' && phoneNotice && (
+        <div className="fixed bottom-3 left-3 z-[10001] max-w-sm rounded-lg bg-amber-100 px-3 py-2 text-xs text-amber-950 shadow" role="status" aria-live="polite">
+          {phoneNotice}
+          <button type="button" disabled={(window as unknown as { __tkPhoneModelState?: string }).__tkPhoneModelState === 'loading'} onClick={() => void retryPhoneDetection()} className="ml-2 underline disabled:opacity-50">
+            Retry phone detection
+          </button>
+        </div>
+      )}
+
+      {phase === 'consent' && (
+        <div className="fixed inset-0 z-[9996] flex items-center justify-center bg-black/70 p-4" role="alertdialog" aria-modal="true" aria-labelledby="face-consent-title" aria-describedby="face-consent-copy">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 p-6 text-center text-slate-900 dark:text-slate-100 shadow-2xl">
+            <h2 id="face-consent-title" className="m-0 text-lg font-bold">FaceGuard camera consent</h2>
+            <p id="face-consent-copy" className="mt-3 text-sm">If you continue, the camera and face matching run on this device. A face template and up to eight evidence snapshots stay in this browser. Evidence included in a submitted PDF is archived for instructors for 180 days, then moved to Drive Trash by the lab administrator. FaceGuard signals never change marks automatically.</p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">On a shared computer, use “Decline and sign out” or erase face data when exiting. Local face data expires after 30 days without use.</p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <button type="button" autoFocus onClick={handleAcceptConsent} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white">I consent — continue</button>
+              <button type="button" onClick={() => window.dispatchEvent(new Event('tk-face-consent-declined'))} className="rounded-lg border border-slate-400 px-4 py-2 text-sm">Decline and sign out</button>
+            </div>
+            {overrideForm}
+            {overrideToggle}
+          </div>
+        </div>
+      )}
+
       {phase === 'challenge' && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[9996] bg-slate-900 text-white rounded-xl shadow-2xl px-5 py-3 text-center border-2 border-blue-500" role="status">
           <div className="text-[11px] font-bold uppercase tracking-wider text-blue-300">Face re-verification</div>
@@ -729,9 +916,7 @@ export function FaceGuard() {
             {challengeMsg && <p className="text-base font-bold text-blue-600 dark:text-blue-300 mt-2 mb-1">{challengeMsg}</p>}
             {codeForm}
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-3 mb-0">
-              Your camera is processed locally on this device to confirm you are present. A small
-              snapshot of your face is saved on this device and printed on your final report. It is
-              kept until you submit, then wiped.
+              Camera processing stays on this device. Face data expires after 30 days without use or can be erased from Exit options. Evidence sent with your final PDF may be kept in the instructor archive for 180 days.
             </p>
             {overrideForm}
             {overrideToggle}
@@ -743,21 +928,26 @@ export function FaceGuard() {
         <div className="fixed inset-0 z-[9996] flex items-center justify-center bg-black/70 p-4" style={{ backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)' }} role="alertdialog" aria-label="FaceGuard warning">
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-2 border-red-500 shadow-2xl p-6 text-center">
             <div className="text-4xl mb-2" aria-hidden="true">⚠️</div>
-            <h2 className="text-lg font-bold text-red-600 dark:text-red-400 m-0">Screen paused by FaceGuard</h2>
+            <h2 className="text-lg font-bold text-red-600 dark:text-red-400 m-0">{canRestartEnrollment && getFaceDescriptors(user.sub).length === 0 ? 'Face enrollment needs another try' : 'Screen paused by FaceGuard'}</h2>
             <p className="text-sm mt-3 mb-1">{violationReason}</p>
             {challengeMsg && phase === 'violation' && <p className="text-sm font-bold text-blue-600 dark:text-blue-300 mt-1 mb-0">{challengeMsg}</p>}
             {codeForm}
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 mb-0">
               Re-verify your face to continue.
             </p>
-            <button
+            {getFaceDescriptors(user.sub).length > 0 && <button
               type="button"
               onClick={() => void handleReverify()}
               disabled={busy}
               className="mt-4 px-5 py-2 rounded-lg text-sm font-semibold bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
             >
               {busy ? 'Verifying…' : 'Re-verify my face'}
-            </button>
+            </button>}
+            {canRestartEnrollment && getFaceDescriptors(user.sub).length === 0 && (
+              <button type="button" onClick={handleRestartEnrollment} className="mt-3 ml-2 px-4 py-2 rounded-lg border border-blue-600 text-sm font-semibold text-blue-700 dark:text-blue-300">
+                Restart face enrollment
+              </button>
+            )}
             {overrideForm}
             {overrideToggle}
           </div>

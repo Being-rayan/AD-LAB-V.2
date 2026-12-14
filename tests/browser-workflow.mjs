@@ -4,11 +4,49 @@ import { chromium } from 'playwright';
 
 const base = process.env.LAB_TEST_URL || 'http://127.0.0.1:4322';
 const chromePath = process.env.LAB_TEST_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const browser = await chromium.launch({ headless: true, ...(existsSync(chromePath) ? { executablePath: chromePath } : {}) });
+const browser = await chromium.launch({
+  headless: true,
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+  ...(existsSync(chromePath) ? { executablePath: chromePath } : {}),
+});
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-page.on('dialog', (dialog) => void dialog.accept());
+await page.addInitScript(() => {
+  const media = navigator.mediaDevices;
+  if (!media?.getUserMedia) return;
+  const original = media.getUserMedia.bind(media);
+  media.getUserMedia = async (...args) => {
+    const stream = await original(...args);
+    const track = stream.getVideoTracks()[0];
+    window.__syntheticCameraSeen = { label: track?.label || '', settings: track?.getSettings() || {} };
+    return stream;
+  };
+});
 const first = `${base}/1-javascript-basics/1-core-syntax/1-variables-and-types`;
 const final = `${base}/2-calculator-project/1-guided-calculator/3-js-logic-and-evaluation`;
+const overridePin = process.env.LAB_TEST_OVERRIDE_PIN;
+if (!overridePin) throw new Error('Set LAB_TEST_OVERRIDE_PIN to the test-only INSTRUCTOR_OVERRIDE_PIN configured on the practice server.');
+const finishFaceConsent = async () => {
+  await page.waitForFunction(() => !!localStorage.getItem('tk_google_auth_v1'));
+  const auth = await page.evaluate(() => JSON.parse(localStorage.getItem('tk_google_auth_v1')));
+  await page.evaluate(({ sub }) => localStorage.setItem(`tk_face_override_v1_${sub}`, JSON.stringify({
+    token: 'fabricated-local-override', exp: Date.now() + 60 * 60 * 1000,
+  })), { sub: auth.user.sub });
+  await page.reload();
+  await page.getByRole('button', { name: 'I consent — continue' }).waitFor({ timeout: 10000 });
+  await page.getByRole('button', { name: 'I consent — continue' }).click();
+  const faceProblem = page.getByRole('alertdialog', { name: 'FaceGuard problem' });
+  await faceProblem.waitFor({ timeout: 10000 });
+  assert.match(await faceProblem.innerText(), /virtual camera/i);
+  const syntheticCamera = await page.evaluate(() => window.__syntheticCameraSeen);
+  assert.match(syntheticCamera.label, /fake/i);
+  await page.getByRole('button', { name: 'Retry camera' }).click();
+  await page.getByRole('alertdialog', { name: 'FaceGuard problem' }).waitFor({ timeout: 10000 });
+  await page.getByRole('button', { name: 'Instructor override' }).click();
+  await page.locator('#faceguard-pin').fill(overridePin);
+  await page.getByRole('button', { name: 'Override', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'FaceGuard problem' }).waitFor({ state: 'detached', timeout: 10000 });
+  assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_face_override_v1_${sub}`) !== null, auth.user.sub), true);
+};
 const signIn = async () => {
   await page.getByRole('button', { name: 'Sign in with Google' }).first().click();
   await page.locator('#dummy-email').fill('workflow@example.com');
@@ -16,20 +54,38 @@ const signIn = async () => {
   await page.locator('#dummy-roll').fill('TEST123');
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await page.getByRole('button', { name: 'Enter Fullscreen — Continue' }).click({ timeout: 3000 }).catch(() => {});
+  await finishFaceConsent();
 };
 try {
   await page.goto(first);
   await signIn();
+  const controls = await page.evaluate(() => {
+    const target = document.body;
+    const keyboard = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    target.dispatchEvent(keyboard);
+    target.dispatchEvent(menu);
+    const nav = document.querySelector('nav');
+    return { keyboardBlocked: keyboard.defaultPrevented, contextMenuBlocked: menu.defaultPrevented,
+      headerWidth: nav?.clientWidth || 0, headerScrollWidth: nav?.scrollWidth || 0 };
+  });
+  assert.equal(controls.keyboardBlocked, false);
+  assert.equal(controls.contextMenuBlocked, false);
+  assert.ok(controls.headerScrollWidth <= controls.headerWidth, `header overflows at desktop: ${JSON.stringify(controls)}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(200);
+  const mobileHeader = await page.locator('nav').first().evaluate((nav) => ({ width: nav.clientWidth, scrollWidth: nav.scrollWidth }));
+  assert.ok(mobileHeader.scrollWidth <= mobileHeader.width, `header overflows on mobile: ${JSON.stringify(mobileHeader)}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.locator('.cm-editor').first().waitFor();
   await page.locator('.cm-content').first().fill('const studentName = "DRAFT_MARKER";');
   await page.waitForTimeout(1700);
   await page.reload();
   await page.locator('.cm-content').first().waitFor();
   await page.waitForFunction(() => document.querySelector('.cm-content')?.textContent?.includes('DRAFT_MARKER'), null, { timeout: 10000 });
-  await page.getByRole('button', { name: 'Enter Fullscreen — Continue' }).click({ timeout: 3000 }).catch(() => {});
   assert.match(await page.locator('.cm-content').first().innerText(), /DRAFT_MARKER/);
   await page.getByRole('button', { name: 'Exit', exact: true }).click();
+  await page.getByRole('button', { name: 'Exit and erase face data' }).click();
   await signIn();
   await page.locator('.cm-content').first().waitFor();
   assert.match(await page.locator('.cm-content').first().innerText(), /DRAFT_MARKER/);
@@ -41,6 +97,20 @@ try {
   await page.locator('.cm-content').first().fill(`const studentName = ${JSON.stringify(name)};\nconst age = ${age};\nconst isEnrolled = true;`);
   await page.getByRole('button', { name: 'Run & Evaluate Exercise' }).click();
   await page.getByText('✓ Completed').waitFor({ timeout: 10000 });
+  const nextLesson = page.getByRole('link', { name: /Next Lesson:/ });
+  const nextColors = await nextLesson.evaluate((link) => {
+    const parse = (text) => text.match(/[\d.]+/g).slice(0, 3).map(Number);
+    const rgb = (text) => text.startsWith('rgb') ? parse(text) : [255, 255, 255];
+    const luminance = (value) => {
+      const channels = rgb(value).map((x) => x / 255).map((x) => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    };
+    const style = getComputedStyle(link);
+    const foreground = luminance(style.color);
+    const background = luminance(style.backgroundColor);
+    return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+  });
+  assert.ok(nextColors >= 4.5, `Next Lesson contrast is ${nextColors.toFixed(2)}:1`);
   assert.match(await page.locator('body').innerText(), /Attempts used:\s*1/);
   const isolated = await page.evaluate(async () => {
     const { evaluateExerciseIsolated } = await import('/src/lib/evaluate-isolated.ts');
@@ -58,12 +128,11 @@ try {
   assert.ok(isolated.elapsed < 5000);
 
   const auth = await page.evaluate(() => JSON.parse(localStorage.getItem('tk_google_auth_v1')));
-  const ids = await (await import('../src/lib/curriculum.ts')).CURRICULUM_LESSONS;
+  const ids = (await import('../src/lib/curriculum.ts')).CURRICULUM_LESSONS;
   assert.equal(ids.length, 19);
   await page.evaluate(({ sub, lessonIds }) => localStorage.setItem(`tk_lesson_progress_v1_${sub}`, JSON.stringify(lessonIds)),
     { sub: auth.user.sub, lessonIds: ids.slice(0, 18).map((lesson) => lesson.id) });
   await page.goto(final);
-  await page.getByRole('button', { name: 'Enter Fullscreen — Continue' }).click({ timeout: 3000 }).catch(() => {});
   await page.getByText('Final project draft saved on this device.').waitFor({ timeout: 10000 });
   for (const [label, marker] of [['index.html', 'HTML_MARKER'], ['style.css', 'CSS_MARKER'], ['main.js', 'JS_MARKER']]) {
     await page.getByText(label, { exact: true }).last().click();
@@ -73,7 +142,6 @@ try {
   }
   await page.waitForTimeout(1800);
   await page.reload();
-  await page.getByRole('button', { name: 'Enter Fullscreen — Continue' }).click({ timeout: 3000 }).catch(() => {});
   for (const [label, marker] of [['index.html', 'HTML_MARKER'], ['style.css', 'CSS_MARKER'], ['main.js', 'JS_MARKER']]) {
     await page.getByText(label, { exact: true }).last().click();
     await page.waitForFunction((expected) => document.querySelector('.cm-content')?.textContent?.includes(expected), marker, { timeout: 10000 });
@@ -97,7 +165,7 @@ try {
   await page.waitForFunction(() => !localStorage.getItem('tk_google_auth_v1'));
   assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_draft_v1_${sub}_calculator-js`), auth.user.sub), null);
   assert.equal(await page.evaluate((sub) => localStorage.getItem(`tk_project_grade_v1_${sub}`), auth.user.sub), null);
-  console.log('browser workflow: refresh, Exit/re-login, rapid evaluation, final drafts, explicit cleanup, 19 routes passed');
+  console.log('browser workflow: synthetic camera, forged override rejection, authorized override, normal keyboard/menu, 390px header, contrast, refresh, Exit/re-login, final drafts and cleanup passed');
 } finally {
   await browser.close();
 }

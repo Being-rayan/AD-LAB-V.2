@@ -19,7 +19,6 @@ import {
 import { CURRICULUM_LESSONS, getLessonIndexById } from '../lib/curriculum';
 import type { TestResult } from '../lib/exercise-tests';
 import { describeVariant } from '../lib/variants';
-import { enterAppFullscreen } from '../lib/fullscreen';
 import { getCurrentEditorFiles } from '../lib/editor-snapshot';
 import { evaluateExerciseIsolated } from '../lib/evaluate-isolated';
 
@@ -215,6 +214,7 @@ export function ExerciseGate({ lessonId }: Props) {
     const flushBeforeSelection = () => save();
     document.addEventListener('input', saveCurrentInput, true);
     document.addEventListener('pointerdown', flushBeforeSelection, true);
+    window.addEventListener('tk-save-drafts', save);
     window.addEventListener('pagehide', save);
     return () => {
       clearInterval(interval);
@@ -222,6 +222,7 @@ export function ExerciseGate({ lessonId }: Props) {
       if (typeof unsubscribe === 'function') unsubscribe();
       document.removeEventListener('input', saveCurrentInput, true);
       document.removeEventListener('pointerdown', flushBeforeSelection, true);
+      window.removeEventListener('tk-save-drafts', save);
       window.removeEventListener('pagehide', save);
       save();
     };
@@ -396,8 +397,8 @@ export function ExerciseGate({ lessonId }: Props) {
             {completed && nextLesson && (
               <a
                 href={nextLesson.path}
-                onClick={() => void enterAppFullscreen()}
-                className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors no-underline"
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-800 !text-white visited:!text-white hover:!text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 transition-colors no-underline"
+                style={{ color: '#fff' }}
               >
                 Next Lesson: {nextLesson.title} →
               </a>

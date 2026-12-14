@@ -54,6 +54,7 @@ export interface ProminentFace {
 type FaceApiModule = any; // face-api.js surface used here (loaded dynamically)
 
 let faceApiPromise: Promise<FaceApiModule> | null = null;
+let detectErrorLogged = false;
 
 /** Backend chosen by loadFaceModels ('webgl' probed OK, else 'cpu'). */
 let selectedBackend: 'webgl' | 'cpu' = 'cpu';
@@ -64,7 +65,7 @@ export function getFaceBackend(): 'webgl' | 'cpu' {
 
 export function loadFaceModels(): Promise<FaceApiModule> {
   if (!faceApiPromise) {
-    faceApiPromise = (async () => {
+    const pending = (async () => {
       const faceapi = (await import('face-api.js')) as FaceApiModule;
       await Promise.all([
         faceapi.nets.tinyFaceDetector.loadFromUri(FACE_MODEL_URL),
@@ -105,8 +106,19 @@ export function loadFaceModels(): Promise<FaceApiModule> {
       selectedBackend = backend;
       return faceapi;
     })();
+    faceApiPromise = pending.catch((error) => {
+      faceApiPromise = null;
+      throw error;
+    });
   }
   return faceApiPromise;
+}
+
+/** Allow the Retry button to start a fresh model load after a failed attempt. */
+export function resetFaceModels(): void {
+  faceApiPromise = null;
+  phoneModelPromise = null;
+  detectErrorLogged = false;
 }
 
 function avgPoint(points: { x: number; y: number }[]): { x: number; y: number } {
@@ -119,27 +131,32 @@ function dist(a: { x: number; y: number }, b: { x: number; y: number }): number 
 }
 
 /** Detect all faces and return only the most prominent (largest) one. */
-let detectErrorLogged = false;
-
 /**
  * Detect the prominent face, returning null on any failure. Errors are
  * logged ONCE (console) instead of being silently swallowed by callers'
  * `.catch(() => null)` — a tfjs/backend failure in production otherwise
  * looks exactly like "no face in frame" and loops forever with no clue.
  */
-export async function detectProminentFace(
+export async function detectProminentFaceWithStatus(
   video: HTMLVideoElement,
   faceapi: FaceApiModule
-): Promise<ProminentFace | null> {
+): Promise<{ face: ProminentFace | null; error?: string }> {
   try {
-    return await detectProminentFaceInner(video, faceapi);
+    return { face: await detectProminentFaceInner(video, faceapi) };
   } catch (err) {
     if (!detectErrorLogged) {
       detectErrorLogged = true;
       console.error('[FaceGuard] face detection failed (further detection errors suppressed):', err);
     }
-    return null;
+    return { face: null, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export async function detectProminentFace(
+  video: HTMLVideoElement,
+  faceapi: FaceApiModule
+): Promise<ProminentFace | null> {
+  return (await detectProminentFaceWithStatus(video, faceapi)).face;
 }
 
 async function detectProminentFaceInner(
@@ -231,7 +248,7 @@ let phoneModelPromise: Promise<any> | null = null;
 
 export function loadPhoneModel(): Promise<any> {
   if (!phoneModelPromise) {
-    phoneModelPromise = (async () => {
+    const pending = (async () => {
       // Register a tfjs backend first: coco-ssd only declares tfjs-core/converter
       // as peers, and with NO backend installed its load fails inside the tfjs
       // engine ("t is not a function" from scopedRun). CPU backend is reliable
@@ -241,12 +258,14 @@ export function loadPhoneModel(): Promise<any> {
       const load = cocoSsd.load ?? cocoSsd.default?.load;
       if (typeof load !== 'function') throw new Error('COCO-SSD load() not found');
       return load({ base: 'lite_mobilenet_v2' });
-    })().catch((err) => {
+    })();
+    phoneModelPromise = pending.catch((err) => {
       // COCO-SSD weights load from the TFHub CDN at runtime; if that fetch
       // fails (offline lab, CDN outage) phone detection is unavailable.
       // FaceGuard catches this and continues with face checks only — log
       // visibly so the degradation is diagnosable, never silent.
       console.warn('[FaceGuard] phone detection unavailable (model load failed):', err);
+      phoneModelPromise = null;
       throw err;
     });
   }

@@ -5,8 +5,7 @@
  * and reserve the Esc key for exiting fullscreen — a page cannot intercept
  * Esc to *stay* in fullscreen. `enterAppFullscreen()` therefore best-effort
  * requests fullscreen and callers handle rejection (e.g. retry on the next
- * click). Exiting fullscreen is detected via `fullscreenchange` by
- * AntiCheatGuard.
+ * click). Fullscreen remains optional and is never used to block navigation.
  */
 export function isFullscreen(): boolean {
   if (typeof document === 'undefined') return false;
@@ -39,32 +38,4 @@ export async function exitAppFullscreen(): Promise<void> {
   } catch {
     // ignore
   }
-}
-
-const INTENTIONAL_EXIT_KEY = 'tk_intentional_exit';
-
-/**
- * Marks the next fullscreen exit as deliberate (the Exit button), so
- * AntiCheatGuard does not treat it as a violation. Set this BEFORE calling
- * exitAppFullscreen(); consumed once by the guard's fullscreenchange handler.
- */
-export function markIntentionalExit(): void {
-  try {
-    sessionStorage.setItem(INTENTIONAL_EXIT_KEY, '1');
-  } catch {
-    // ignore
-  }
-}
-
-export function consumeIntentionalExit(): boolean {
-  try {
-    const value = sessionStorage.getItem(INTENTIONAL_EXIT_KEY);
-    if (value) {
-      sessionStorage.removeItem(INTENTIONAL_EXIT_KEY);
-      return true;
-    }
-  } catch {
-    // ignore
-  }
-  return false;
 }

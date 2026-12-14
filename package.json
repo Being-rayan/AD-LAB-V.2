@@ -9,7 +9,9 @@
     "dev": "astro dev",
     "preview": "astro preview",
     "start": "astro dev",
-    "test:security": "node --experimental-strip-types --test tests/security.test.mjs"
+    "test:security": "node --experimental-strip-types --test tests/security.test.mjs tests/faceguard.test.mjs",
+    "test:faceguard-browser": "node tests/faceguard-browser.mjs",
+    "archives:prune": "node --env-file-if-exists=.env --experimental-strip-types scripts/prune-expired-archives.mjs"
   },
   "dependencies": {
     "@astrojs/vercel": "^7.8.2",

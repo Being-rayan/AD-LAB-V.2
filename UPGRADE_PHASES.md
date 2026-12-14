@@ -6,7 +6,7 @@ Use these prompts in order in the `Being-rayan/AD-LAB-V.2` repository. Each phas
 
 Keep Astro, TutorialKit, browser WebContainer lessons, the 19-lesson order, real Google sign-in plus a clearly separated practice mode, the calculator project, server-side Playwright grading, the published scoring rules (3 free lesson attempts, 5 free project attempts, −0.1 per extra attempt, −0.2 per skipped lesson, −2.0 for a skipped final project), FaceGuard as an instructor-reviewed deterrent, and the watermarked PDF/instructor archive. Do not ship `_solution/` files, collect passwords, expose secrets, or turn face/anti-cheat flags into automatic mark deductions. Make focused changes within the existing architecture; create new folders only when they genuinely clarify ownership.
 
-Every phase must read `AGENTS.md`, `LESSONS.md`, `WORK_LOG.md`, and `AUDIT_REPORT.md`; inspect the actual code before editing; run relevant checks plus `npm run build`; review the result as a student and instructor where applicable; update documentation and a dated, plain-language `WORK_LOG.md` entry; and mark each addressed audit finding as fixed, still open, or not reproducible with evidence. Do not claim live Google, camera, Drive, or production verification unless it actually ran. Work on a `codex/` branch, commit the complete phase, push it, and open a draft PR for review. Keep the working tree clean and do not silently discard existing work.
+Every phase must read `AGENTS.md`, `LESSONS.md`, `WORK_LOG.md`, and `AUDIT_REPORT.md`; inspect the actual code before editing; run relevant checks plus `npm run build`; review the result as a student and instructor where applicable; update documentation and a dated, plain-language `WORK_LOG.md` entry; and mark each addressed audit finding as fixed, still open, or not reproducible with evidence. Do not claim live Google, camera, Drive, or production verification unless it actually ran. Commit the complete phase and push it to the user's `main` branch as explicitly requested for this project. Keep the working tree clean and do not silently discard existing work.
 
 ## Coverage map
 
@@ -28,7 +28,7 @@ Work in `Being-rayan/AD-LAB-V.2` on the latest source. Complete the identity and
 4. Bound grading and PDF request bytes, source length, file count, render work, and per-student request frequency before starting Chromium. Add a safe concurrency limit with useful 4xx/429 responses. Add an anti-framing policy that works with Google sign-in and WebContainer isolation. Triage currently critical/high dependency advisories and address those safely if compatible; record deferred upgrades for Phase 5.
 5. Add focused regression checks: approved managed account succeeds; personal/lookalike/unverified account fails; roll-number reassignment fails; cross-purpose/expired/malformed tokens fail; student HTML cannot contact an external or loopback test server; local project assets still load; oversized or repeated requests are rejected; a forced browser launch failure leaves no server open. Run `npm run build` and verify no solution artifact ships.
 
-Update `.env.example`, `README.md`, `AGENTS.md`, `AUDIT_REPORT.md`, and a dated `WORK_LOG.md` entry for actual behavior and check results. Commit, push, and open a draft PR. Explain any production-only checks that require real organization/Google or hosting access.
+Update `.env.example`, `README.md`, `AGENTS.md`, `AUDIT_REPORT.md`, and a dated `WORK_LOG.md` entry for actual behavior and check results. Commit and push to the user's `main` branch. Explain any production-only checks that require real organization/Google or hosting access.
 
 ### Phase 2 prompt — Lessons, attempts, and drafts
 
@@ -41,7 +41,7 @@ Starting from the merged Phase 1, complete audit findings 2, 4, 9, 11, 12, and 1
 5. Make official attempts, skips, and submission eligibility authoritative on the server, keyed by stable student ID and lab ID. Choose a minimal durable store and add schema/migration/configuration; do not trust client-reported counts for mark deductions. Decide explicitly whether lesson completion is an assessed rule or only local navigation; if it is assessed, verify it server-side through a safe evaluator. Handle existing local records without silently treating self-reported history as trusted. Keep face descriptors and monitoring video local.
 6. Verify refresh, Exit/re-login, browser restart, rapid Evaluate, skip, penalties, and recovery on at least one normal lesson and the final project. Add meaningful regression checks for draft restoration and wrong-answer rejection. Run `npm run build`.
 
-Document where student work lives, how it recovers, and any cross-device limits in `README.md` and `AGENTS.md`. Update the audit status and dated work log, then commit, push, and open a draft PR.
+Document where student work lives, how it recovers, and any cross-device limits in `README.md` and `AGENTS.md`. Update the audit status and dated work log, then commit and push to the user's `main` branch.
 
 ### Phase 3 prompt — Grading, Drive, and PDF submission
 
@@ -54,7 +54,7 @@ Starting from the merged Phase 2, complete audit findings 7, 8, 10, 14, 15, 16, 
 5. Paginate PDF events and long content by actual rendered height so all accepted evidence is visible. Correct “non-editable” claims: viewer permissions and watermarks are not a digital signature. Provide an instructor verification method tied to the archived original or a server-held signed hash, while keeping the report readable and watermarked.
 6. Test with synthetic students and a mock Drive service: upload URL/body, upload failure, dropped response after archive, repeated download, two simultaneous submissions, filename collision, token expiry/reload, mismatched source, lower-score report request, project skip failure, long evidence pages, and final local-state cleanup. Run a real local Playwright grade and PDF render, then `npm run build`. A live instructor Drive check is required before claiming production archive works; document it separately if credentials are unavailable.
 
-Update report wording, `README.md`, `AGENTS.md`, audit status, and a dated `WORK_LOG.md` entry. Commit, push, and open a draft PR.
+Update report wording, `README.md`, `AGENTS.md`, audit status, and a dated `WORK_LOG.md` entry. Commit and push to the user's `main` branch.
 
 ### Phase 4 prompt — FaceGuard, offline checks, privacy, and usability
 
@@ -64,10 +64,10 @@ Starting from the merged Phase 3, complete audit findings 19, 20, 21, 22, 23, an
 2. Give failed first enrollment a genuine restart path, while returning students must still match their enrolled identity or use an authorized instructor override. Reset failed model-load promises on Retry; distinguish model/camera errors from a truly absent or mismatched face. Keep transient false positives recoverable for real students with glasses, poor lighting, or basic webcams.
 3. Enforce a strict eight-snapshot total with a documented retention order for enrollment, final, override, and recent violations. Keep evidence types and timestamps consistent between browser storage, API, and PDF. Define privacy retention and cleanup for abandoned sessions and instructor archives; do not place real face images in the repository.
 4. Make internet-off checks start only when the editor and required resources are ready. Provide bounded Wi-Fi off/on prompts and recovery if connectivity cannot be restored. Keep navigation safe; no lost work. Treat input-rate changes as uncertain flags and avoid flagging normal reading/thinking pauses. Remove the phone-detector CDN dependency during required offline windows if feasible without breaking face-api/tfjs loading; keep documented graceful degradation otherwise.
-5. Review the latest AntiCheatGuard behavior with actual keyboard, editor, tab, fullscreen, accessibility, and browser workflows. It must not block normal coding or make unsupported claims about OS screenshots. Fix Next Lesson contrast and narrow-screen header overflow; check keyboard access and focus on blocking overlays.
-6. Verify the production bundle with a fake camera and synthetic face media where possible, plus at least one consented real-device check for enrollment, mismatch, phone detection, override, and retry. Test Wi-Fi checks, navigation, and mobile layout. Record what cannot be verified without physical devices or live hosting. Run `npm run build`.
+5. Review all browser-control behavior with keyboard, editor, tab, fullscreen, accessibility, and browser workflows. It must not block normal coding or make unsupported claims about OS screenshots. Fix Next Lesson contrast and narrow-screen header overflow; check keyboard access and focus on blocking overlays.
+6. Verify with a synthetic media stream and mocked face-model failures. Run a consented real-device camera check only when a camera and consent are available; never claim camera accuracy from mocks. Test Wi-Fi readiness/recovery, navigation, and mobile layout. Record production-only limits. Run `npm run build`.
 
-Update policy text, `README.md`, `AGENTS.md`, audit status, and a dated `WORK_LOG.md` entry. Commit, push, and open a draft PR.
+Update policy text, `README.md`, `AGENTS.md`, audit status, and a dated `WORK_LOG.md` entry. Commit and push to the user's `main` branch.
 
 ### Phase 5 prompt — Dependencies, release checks, and final documentation
 
@@ -79,4 +79,4 @@ Starting from the merged Phase 4, resolve audit finding 29 and perform a complet
 4. Verify production configuration with real organization Google Workspace, Vercel function, camera devices, and instructor Drive only where access exists. Do not claim those integrations pass from mocks. If credentials or physical access are missing, complete the code and local checks first, then state the exact remaining manual verification step.
 5. Reconcile `README.md`, `AGENTS.md`, `LESSONS.md`, `.env.example`, and the audit report with actual code and deployment. Remove stale statements, keep one clear source of truth for scoring and lesson order, and retain a readable project map. Do not reorganize functioning folders solely for appearance. Mark every one of the 30 audit findings with its final status and evidence; list genuine remaining limits without calling them fixed.
 
-Add the dated final `WORK_LOG.md` entry with changes and actual check results. Commit, push, and open a draft PR. Provide a compact handoff: changed behavior, commands/results, live checks still needed, and any remaining risks.
+Add the dated final `WORK_LOG.md` entry with changes and actual check results. Commit and push to the user's `main` branch. Provide a compact handoff: changed behavior, commands/results, live checks still needed, and any remaining risks.

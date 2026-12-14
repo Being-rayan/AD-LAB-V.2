@@ -11,6 +11,7 @@ import { computeVerificationHash, type AuthUser, type SignedGradePayload } from 
 // loading fails at runtime; register the bundled standard font up front.
 (pdfkitModule as any).registerStdFonts?.(Helvetica);
 import { LAB_REPORT_TITLE, PROJECT_LESSON_ID, SCORING } from './lab-config';
+import { retainFaceEvidence } from './evidence-retention';
 
 function escapeHtml(str: string): string {
   return str
@@ -83,10 +84,11 @@ export async function generateNonEditableReportPdf(params: {
   faceImage?: string | null;
   /** FaceGuard evidence snapshots (enroll/violation/final/override), appendix. */
   evidenceSnapshots?: ReportEvidenceSnapshot[];
-  /** Integrity ("possible cheat") events, printed in red at the very end. */
+  /** Face signals and uncertain observations; never used as mark deductions. */
   cheatEvents?: ReportCheatEvent[];
 }): Promise<Buffer> {
-  const { user, grade, completedLessons, files = [], evidenceSnapshots = [], cheatEvents = [] } = params;
+  const { user, grade, completedLessons, files = [], cheatEvents = [] } = params;
+  const evidenceSnapshots = retainFaceEvidence(params.evidenceSnapshots);
   const issuedAt = new Date().toISOString();
   const penalty = grade.penalty ?? 0;
   const skipPenalty = grade.skipPenalty ?? 0;
@@ -476,7 +478,7 @@ export async function generateNonEditableReportPdf(params: {
     }
   }
 
-  // ---- Final section: integrity ("possible cheat") events, in red ----
+  // ---- Final section: instructor review signals and uncertain observations ----
   // Always rendered (even when empty) as the last pages of the report.
   const integrityPagesHtml: string[] = [];
   {
@@ -488,9 +490,9 @@ export async function generateNonEditableReportPdf(params: {
   .watermark-layer { position: absolute; inset: 0; z-index: 50; pointer-events: none; background-image: url("data:image/svg+xml,${watermarkSvg}"); background-repeat: repeat; }
   .content { position: relative; z-index: 10; }
 </style></head><body><div class="page"><div class="watermark-layer"></div><div class="content">
-  <div style="border-bottom: 3px solid #b91c1c; padding-bottom: 14px; margin-bottom: 18px;">
-    <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #b91c1c; font-weight: 700;">Integrity Events — Possible Cheating Indicators (instructor review)</div>
-    <h1 style="margin: 4px 0 0; font-size: 20px; font-weight: 800; color: #b91c1c;">${escapeHtml(title)}</h1>
+  <div style="border-bottom: 3px solid #475569; padding-bottom: 14px; margin-bottom: 18px;">
+    <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #475569; font-weight: 700;">FaceGuard signals and uncertain observations</div>
+    <h1 style="margin: 4px 0 0; font-size: 20px; font-weight: 800; color: #1e293b;">${escapeHtml(title)}</h1>
     <div style="font-size: 12px; color: #475569; margin-top: 4px;">${escapeHtml(user.name)} · Roll No: ${escapeHtml(user.rollNo || '-')} · ${escapeHtml(user.email)}</div>
   </div>
   ${body}
@@ -502,11 +504,10 @@ export async function generateNonEditableReportPdf(params: {
       'face-mismatch': 'Face mismatch (different person)',
       'phone-detected': 'Cell phone detected',
       'camera-change': 'Camera changed',
-      'connectivity-flag': 'Internet-off check: local typing ceased while offline',
-      'screenshot-attempt': 'PrintScreen / screenshot attempt during the lab',
+      'offline-typing-change': 'Typing activity changed during the offline sample (uncertain observation)',
     };
-    const summaryLine = `<div style="background:#fef2f2; border:1px solid #fecaca; border-radius:10px; padding:12px 16px; margin-bottom:16px; font-size:12px; color:#991b1b;">
-      <strong>${cheatEvents.length}</strong> suspicious event(s) recorded · Events are client-recorded indicators for instructor review — not automatic deductions.
+    const summaryLine = `<div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:12px 16px; margin-bottom:16px; font-size:12px; color:#334155;">
+      <strong>${cheatEvents.length}</strong> client-recorded signal(s) or observation(s) for instructor review. Camera and typing signals can be wrong or incomplete and never change marks automatically.
     </div>`;
     if (cheatEvents.length === 0) {
       integrityPagesHtml.push(
@@ -523,11 +524,11 @@ export async function generateNonEditableReportPdf(params: {
         const rows = cheatEvents
           .slice(start, start + PER_PAGE)
           .map((e) => {
-            const color = '#b91c1c';
+            const color = e.type === 'offline-typing-change' ? '#92400e' : '#475569';
             const label = LABELS[e.type] || e.type;
             return `<div style="padding:7px 10px; border-bottom:1px solid #e2e8f0; font-size:12px; overflow-wrap:anywhere; color:${color};">
               <strong>${escapeHtml(label)}</strong> · ${escapeHtml(fmtIST(e.at))}<br />
-              <span style="color:${color};">${escapeHtml(e.detail)}</span>
+              <span style="color:#334155;">${e.type === 'offline-typing-change' ? 'Uncertain evidence only; no score effect. ' : ''}${escapeHtml(e.detail)}</span>
             </div>`;
           })
           .join('');

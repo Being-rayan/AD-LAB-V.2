@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getAuthState, recordCheatEvent, type ClientUser } from '../lib/client-auth';
-import { enterAppFullscreen } from '../lib/fullscreen';
+import { canStartOfflineCheck, hasUncertainTypingChange, OFFLINE_CHECK_LIMITS } from '../lib/offline-check-policy';
 
 /**
  * Remote-assistance spot checks via forced internet-off windows
@@ -8,18 +8,15 @@ import { enterAppFullscreen } from '../lib/fullscreen';
  *
  * During CODING sessions in lessons that need no internet, at random
  * intervals the screen blocks behind an overlay asking the student to turn
- * Wi-Fi OFF (Continue re-enters fullscreen once ping-confirmed). The app
+ * Wi-Fi OFF (Continue becomes available once ping-confirmed). The app
  * confirms the offline state with same-origin pings; EDITOR input rate is
  * measured in the 2 minutes before vs. a 90s offline window (plus
  * FaceGuard face-presence sampling), then Wi-Fi must be restored (ping
  * confirmed) before the student can move to the next lesson — lesson
  * navigations are intercepted while a check is running. Checks never
- * start while the student is merely reading (no recent editor input), so
- * reading pauses cannot trigger false alarms. If local typing ceases/collapses while offline — the pattern
- * of a remote helper who was driving the machine — a `connectivity-flag`
- * integrity event is recorded for the PDF. Passed/inconclusive checks are
- * not logged. Warn-only evidence for instructor follow-up — never an
- * automatic deduction.
+ * start while the student is merely reading (no recent editor input).
+ * Typing-rate changes are uncertain observations only; they cannot establish
+ * remote help and never affect marks.
  *
  * The schedule (`nextAt`, checks done) persists in sessionStorage keyed by
  * the student's sub, so lesson-page navigations/remounts do not reset the
@@ -29,16 +26,20 @@ import { enterAppFullscreen } from '../lib/fullscreen';
  * internet on the app's prompt and the app verifies via ping failure.
  */
 
-const MAX_CHECKS = 4;
-const OFFLINE_WINDOW_MS = 90_000;
-const BASELINE_WINDOW_MS = 120_000;
+const MAX_CHECKS = OFFLINE_CHECK_LIMITS.maxChecks;
+const OFFLINE_WINDOW_MS = OFFLINE_CHECK_LIMITS.offlineWindowMs;
+const BASELINE_WINDOW_MS = OFFLINE_CHECK_LIMITS.baselineWindowMs;
 const FIRST_MIN_MS = 120_000;
 const FIRST_MAX_MS = 180_000;
 const NEXT_MIN_MS = 5 * 60_000;
 const NEXT_MAX_MS = 10 * 60_000;
-const RESTORE_TIMEOUT_MS = 5 * 60_000;
+const OFF_PROMPT_TIMEOUT_MS = OFFLINE_CHECK_LIMITS.firstPromptTimeoutMs;
+const RESTORE_TIMEOUT_MS = OFFLINE_CHECK_LIMITS.restoreTimeoutMs;
+const RESTORE_RETRY_TIMEOUT_MS = OFFLINE_CHECK_LIMITS.restoreRetryTimeoutMs;
+const MAX_RESTORE_RETRIES = OFFLINE_CHECK_LIMITS.maxRestoreRetries;
 
-type BannerPhase = 'off' | 'during' | 'on';
+type BannerPhase = 'off' | 'during' | 'on' | 'recovery';
+type RecoveryAction = 'retry' | 'continue';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -71,6 +72,19 @@ function isExcludedPath(): boolean {
   const p = window.location.pathname;
   // Fetch lesson needs internet; final project lesson grades/downloads via server.
   return p.includes('fetch-api') || p.includes('3-js-logic-and-evaluation');
+}
+
+function codingResourcesReady(): boolean {
+  if (document.readyState !== 'complete') return false;
+  const editor = document.querySelector('.cm-editor, .monaco-editor');
+  if (!editor || (editor as HTMLElement).getAttribute('aria-busy') === 'true') return false;
+  const rect = editor.getBoundingClientRect();
+  if (rect.width < 80 || rect.height < 40) return false;
+  return !!editor.querySelector('.cm-content[contenteditable="true"], [contenteditable="true"], textarea.inputarea');
+}
+
+function saveCurrentDrafts(): void {
+  window.dispatchEvent(new Event('tk-save-drafts'));
 }
 
 interface CheckSchedule {
@@ -106,6 +120,7 @@ export function InternetOffCheck() {
   const [phase, setPhase] = useState<BannerPhase | null>(null);
   const [remainingSec, setRemainingSec] = useState(0);
   const [canContinue, setCanContinue] = useState(false);
+  const [recoveryAttempts, setRecoveryAttempts] = useState(0);
 
   const inputTimesRef = useRef<number[]>([]);
   const editorInputTimesRef = useRef<number[]>([]);
@@ -116,6 +131,7 @@ export function InternetOffCheck() {
   const cancelledRef = useRef(false);
   const runningRef = useRef(false);
   const userRef = useRef<ClientUser | null>(null);
+  const recoveryActionRef = useRef<((action: RecoveryAction) => void) | null>(null);
   userRef.current = user;
 
   useEffect(() => {
@@ -125,19 +141,14 @@ export function InternetOffCheck() {
     return () => window.removeEventListener('tk-auth-changed', sync);
   }, []);
 
-  // Trusted-input tracking (always on while logged in; pruned to 6 minutes).
+  // Track actual editor input separately from general interaction. These
+  // client-side counts are uncertain context and cannot identify assistance.
   useEffect(() => {
     if (!user?.sub) return;
-    const onInput = (e: Event) => {
+    const onActivity = (e: Event) => {
       if (!e.isTrusted) return;
       const now = Date.now();
       inputTimesRef.current.push(now);
-      const t = e.target as HTMLElement | null;
-      const ae = document.activeElement as HTMLElement | null;
-      const inEditor =
-        (!!t && typeof t.closest === 'function' && t.closest('.monaco-editor') !== null) ||
-        (!!ae && (ae.classList?.contains('inputarea') || ae.getAttribute?.('aria-label') === 'Editor content'));
-      if (inEditor) editorInputTimesRef.current.push(now);
       const cutoff = now - 6 * 60_000;
       const prune = (arr: number[]) => {
         while (arr.length > 0 && arr[0] < cutoff) arr.shift();
@@ -145,18 +156,28 @@ export function InternetOffCheck() {
       prune(inputTimesRef.current);
       prune(editorInputTimesRef.current);
     };
-    window.addEventListener('keydown', onInput, true);
-    window.addEventListener('pointerdown', onInput, true);
+    const onEditorInput = (e: Event) => {
+      if (!e.isTrusted) return;
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest?.('.cm-editor, .monaco-editor')) return;
+      const now = Date.now();
+      editorInputTimesRef.current.push(now);
+      const cutoff = now - 6 * 60_000;
+      while (editorInputTimesRef.current.length && editorInputTimesRef.current[0] < cutoff) editorInputTimesRef.current.shift();
+    };
+    window.addEventListener('keydown', onActivity, true);
+    window.addEventListener('pointerdown', onActivity, true);
+    window.addEventListener('input', onEditorInput, true);
     return () => {
-      window.removeEventListener('keydown', onInput, true);
-      window.removeEventListener('pointerdown', onInput, true);
+      window.removeEventListener('keydown', onActivity, true);
+      window.removeEventListener('pointerdown', onActivity, true);
+      window.removeEventListener('input', onEditorInput, true);
     };
   }, [user?.sub]);
 
   useEffect(() => {
     phaseRef.current = phase;
-    // AntiCheatGuard suppresses its own stacking overlays while a Wi-Fi
-    // block screen is showing (phases 'off'/'on').
+    // Share the current Wi-Fi check phase with camera-model retry controls.
     (window as unknown as { __tkInternetCheckPhase?: BannerPhase | null }).__tkInternetCheckPhase = phase;
   }, [phase]);
 
@@ -176,6 +197,12 @@ export function InternetOffCheck() {
         if (url.origin !== window.location.origin) return;
         if (url.pathname === window.location.pathname) return;
       } catch {
+        return;
+      }
+      saveCurrentDrafts();
+      if (phaseRef.current === 'recovery') {
+        recoveryActionRef.current?.('continue');
+        setPhase(null);
         return;
       }
       e.preventDefault();
@@ -227,8 +254,17 @@ export function InternetOffCheck() {
       if (done >= MAX_CHECKS) return;
       // Never start mid-FaceGuard-challenge/violation or on excluded pages:
       // defer briefly (the check stays pending, not done).
-      const facePhase = (window as unknown as { __tkFaceGuardPhase?: string }).__tkFaceGuardPhase;
-      if (document.hidden || isExcludedPath() || (facePhase !== undefined && facePhase !== 'monitoring')) {
+      const guard = window as unknown as { __tkFaceGuardPhase?: string; __tkPhoneModelState?: string };
+      const canStart = canStartOfflineCheck({
+        visible: !document.hidden,
+        allowedLesson: !isExcludedPath(),
+        documentReady: document.readyState === 'complete',
+        editorReady: codingResourcesReady(),
+        recentEditorInputs: countEditorInWindow(Date.now() - 60_000, Date.now()),
+        faceGuardPhase: guard.__tkFaceGuardPhase,
+        phoneModelState: guard.__tkPhoneModelState,
+      }, import.meta.env.PUBLIC_FACE_GUARD !== 'false');
+      if (!canStart) {
         defer(30_000, 60_000, done);
         return;
       }
@@ -252,8 +288,9 @@ export function InternetOffCheck() {
         skipRestoreRef.current = false;
         resumeRef.current = false;
         setCanContinue(false);
+        setRecoveryAttempts(0);
 
-        // Blocked overlay: turn Wi-Fi OFF, then Continue (re-enters fullscreen).
+        // Blocked overlay: turn Wi-Fi OFF, then click Continue after it is
         // ping-confirmed. A navigation attempt sets skipRestoreRef, which
         // cuts straight to the restore phase below.
         setPhase('off');
@@ -262,8 +299,9 @@ export function InternetOffCheck() {
         let aborted = false;
         let failStreak = 0;
         // Blocked overlay until Wi-Fi OFF is ping-confirmed AND the student
-        // clicks Continue (which re-enters fullscreen).
-        while (!cancelledRef.current && !aborted) {
+        // clicks Continue.
+        const offDeadline = Date.now() + OFF_PROMPT_TIMEOUT_MS;
+        while (!cancelledRef.current && !aborted && Date.now() < offDeadline) {
           if (skipRestoreRef.current) { aborted = true; break; }
           if (!offlineAt) {
             if (!navigator.onLine) offlineAt = Date.now();
@@ -275,7 +313,11 @@ export function InternetOffCheck() {
           await sleep(offlineAt ? 400 : 2500);
         }
         if (cancelledRef.current) return;
-        if (!aborted && !offlineAt) return;
+        if (!aborted && !offlineAt) {
+          setPhase(null);
+          defer(NEXT_MIN_MS, NEXT_MAX_MS, done);
+          return;
+        }
         if (skipRestoreRef.current) aborted = true;
         const offlineStart = offlineAt ?? promptAt;
 
@@ -314,19 +356,47 @@ export function InternetOffCheck() {
 
         // Wi-Fi must be back ON before proceeding to the next lesson.
         // Blocked overlay until restore is ping-confirmed AND the student
-        // clicks Continue (which re-enters fullscreen).
+        // clicks Continue.
         setPhase('on');
         setCanContinue(false);
         resumeRef.current = false;
-        let restored = false;
-        const restoreDeadline = Date.now() + RESTORE_TIMEOUT_MS;
-        while (Date.now() < restoreDeadline && !cancelledRef.current) {
-          if (!restored && navigator.onLine && (await ping())) {
-            restored = true;
-            setCanContinue(true);
+        const waitForRestore = async (timeoutMs: number): Promise<boolean> => {
+          let restoredNow = false;
+          const restoreDeadline = Date.now() + timeoutMs;
+          while (!cancelledRef.current) {
+            if (!restoredNow && Date.now() >= restoreDeadline) return false;
+            if (!restoredNow && navigator.onLine && (await ping())) {
+              restoredNow = true;
+              setCanContinue(true);
+            }
+            if (restoredNow && resumeRef.current) return true;
+            await sleep(restoredNow ? 400 : 2500);
           }
-          if (restored && resumeRef.current) break;
-          await sleep(restored ? 400 : 2500);
+          return false;
+        };
+        let restored = await waitForRestore(RESTORE_TIMEOUT_MS);
+        if (cancelledRef.current) return;
+        let retries = 0;
+        while (!restored && !cancelledRef.current) {
+          saveCurrentDrafts();
+          setRecoveryAttempts(retries);
+          setPhase('recovery');
+          const action = await new Promise<RecoveryAction>((resolve) => {
+            recoveryActionRef.current = resolve;
+          });
+          recoveryActionRef.current = null;
+          if (cancelledRef.current) return;
+          if (action === 'continue') {
+            setPhase(null);
+            defer(NEXT_MIN_MS, NEXT_MAX_MS, done);
+            return;
+          }
+          retries += 1;
+          setRecoveryAttempts(retries);
+          resumeRef.current = false;
+          setCanContinue(false);
+          setPhase('on');
+          restored = await waitForRestore(RESTORE_RETRY_TIMEOUT_MS);
         }
         if (cancelledRef.current) return;
         setPhase(null);
@@ -347,17 +417,10 @@ export function InternetOffCheck() {
           `${duringRate}/min during; total input ${baselineTotalRate}/min before, ${duringTotalRate}/min during` +
           (facePct !== null ? `; face present ${facePct}%` : '') +
           `; internet restored: ${restored ? 'yes' : 'not detected'}`;
-        // Only a genuine collapse is logged: the student WAS coding in the
-        // editor before AND stopped interacting altogether while offline
-        // (possible remote assistance). A reading pause (total input
-        // continues) is inconclusive and never flagged.
-        if (
-          baselineRate >= 8 &&
-          baselineTotalRate >= 8 &&
-          (duringCount === 0 || duringRate < 0.1 * baselineRate) &&
-          duringTotalRate < 0.5 * baselineTotalRate
-        ) {
-          recordCheatEvent(currentSub, 'connectivity-flag', detail);
+        // A large change is only an uncertain client-side observation. It
+        // cannot identify why typing changed and never affects the score.
+        if (hasUncertainTypingChange(baselineRate, baselineTotalRate, duringRate, duringTotalRate)) {
+          recordCheatEvent(currentSub, 'offline-typing-change', detail);
         }
         console.info(`[InternetOffCheck] check complete: ${detail}`);
         const newDone = done + 1;
@@ -380,6 +443,8 @@ export function InternetOffCheck() {
     }
     return () => {
       cancelledRef.current = true;
+      recoveryActionRef.current?.('continue');
+      recoveryActionRef.current = null;
       if (timerRef.current) window.clearTimeout(timerRef.current);
       timerRef.current = null;
     };
@@ -402,11 +467,31 @@ export function InternetOffCheck() {
     );
   }
 
+  if (phase === 'recovery') {
+    const continueOffline = () => {
+      saveCurrentDrafts();
+      recoveryActionRef.current?.('continue');
+    };
+    return (
+      <div className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/60 p-4" role="alertdialog" aria-modal="true" aria-labelledby="wifi-recovery-title">
+        <div className="w-full max-w-md rounded-2xl border-2 border-amber-500 bg-white p-6 text-center text-slate-900 shadow-2xl dark:bg-slate-900 dark:text-slate-100">
+          <h2 id="wifi-recovery-title" className="m-0 text-lg font-bold">Wi-Fi restoration is taking longer</h2>
+          <p className="mt-3 text-sm">This check has no effect on marks. Your current editor drafts were saved. Retry the connection check or continue working offline in this lesson.</p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {recoveryAttempts < MAX_RESTORE_RETRIES && (
+              <button type="button" onClick={() => recoveryActionRef.current?.('retry')} className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white">Retry Wi-Fi check ({MAX_RESTORE_RETRIES - recoveryAttempts} left)</button>
+            )}
+            <button type="button" onClick={continueOffline} className="rounded-lg border border-slate-400 px-4 py-2 text-sm font-semibold">Continue offline and save</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Blocked overlay for the Wi-Fi OFF/ON steps: the screen stays blocked
   // until the ping-confirmed state change, then Continue (genuine click)
-  // re-enters fullscreen and resumes. Leaving the page to toggle Wi-Fi is
-  // sanctioned here — AntiCheatGuard suppresses its own overlays while
-  // these phases are active (via __tkInternetCheckPhase).
+  // resumes. Leaving the page to toggle Wi-Fi is allowed. These phases save
+  // drafts before an attempted navigation is interrupted.
   const turningOff = phase === 'off';
   return (
     <div
@@ -421,19 +506,18 @@ export function InternetOffCheck() {
         <h2 className="text-lg font-bold m-0">Internet-off check</h2>
         <p className="text-sm mt-2 mb-0">
           {turningOff
-            ? 'Please turn OFF your Wi-Fi now (leaving the page to do so is fine), then click Continue to re-enter full screen.'
-            : 'Please turn your Wi-Fi back ON now (leaving the page to do so is fine), then click Continue to re-enter full screen.'}
+            ? 'Please turn OFF your Wi-Fi now (leaving the page to do so is fine), then click Continue.'
+            : 'Please turn your Wi-Fi back ON now (leaving the page to do so is fine), then click Continue.'}
         </p>
         <button
           type="button"
           disabled={!canContinue}
           onClick={() => {
             resumeRef.current = true;
-            void enterAppFullscreen();
           }}
           className="mt-4 px-5 py-2 rounded-lg text-sm font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
         >
-          {canContinue ? 'Continue — re-enter full screen' : 'Waiting for Wi-Fi change…'}
+          {canContinue ? 'Continue' : 'Waiting for Wi-Fi change…'}
         </button>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-3 mb-0">
           Routine integrity spot-check (announced at lab start). The button enables automatically once the connection change is confirmed.

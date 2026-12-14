@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  clearFaceLocalData,
   getAuthState,
   getCompletedLessonIds,
   setAuthState,
@@ -7,7 +8,7 @@ import {
   type ClientUser,
 } from '../lib/client-auth';
 import { CURRICULUM_LESSONS } from '../lib/curriculum';
-import { enterAppFullscreen, exitAppFullscreen, isFullscreen, markIntentionalExit } from '../lib/fullscreen';
+import { enterAppFullscreen, exitAppFullscreen, isFullscreen } from '../lib/fullscreen';
 
 declare global {
   interface Window {
@@ -47,6 +48,7 @@ export function GoogleAuthBar() {
   const [profileRollNo, setProfileRollNo] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showExitOptions, setShowExitOptions] = useState(false);
   const loginScreenBtnRef = useRef<HTMLDivElement>(null);
   const gsiReadyRef = useRef(false);
 
@@ -103,13 +105,18 @@ export function GoogleAuthBar() {
         setError('Google Sign-In is not configured. Set PUBLIC_GOOGLE_CLIENT_ID in .env (see README).');
       }
     };
+    const onFaceConsentDeclined = () => {
+      setShowExitOptions(true);
+    };
     window.addEventListener('tk-auth-changed', onAuth);
     window.addEventListener('tk-progress-changed', onProg);
     window.addEventListener('tk-open-google-login', onOpenModal);
+    window.addEventListener('tk-face-consent-declined', onFaceConsentDeclined);
     return () => {
       window.removeEventListener('tk-auth-changed', onAuth);
       window.removeEventListener('tk-progress-changed', onProg);
       window.removeEventListener('tk-open-google-login', onOpenModal);
+      window.removeEventListener('tk-face-consent-declined', onFaceConsentDeclined);
     };
   }, [clientId, allowDemo]);
 
@@ -133,9 +140,6 @@ export function GoogleAuthBar() {
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Google sign-in failed');
             setAuthState({ user: data.user, sessionToken: data.sessionToken });
-            // Enter full-screen mode right after logging in (best effort:
-            // browsers may require a direct user gesture, see lib/fullscreen).
-            void enterAppFullscreen();
           } catch (e) {
             setError(e instanceof Error ? e.message : 'Sign-in error');
           } finally {
@@ -247,7 +251,6 @@ export function GoogleAuthBar() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not save your roll number');
       setAuthState({ user: data.user, sessionToken: data.sessionToken });
-      void enterAppFullscreen();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your roll number');
     } finally {
@@ -273,7 +276,6 @@ export function GoogleAuthBar() {
       if (!res.ok) throw new Error(data.error || 'Sign-in failed');
       setAuthState({ user: data.user, sessionToken: data.sessionToken });
       closeDummy();
-      void enterAppFullscreen();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {
@@ -281,13 +283,11 @@ export function GoogleAuthBar() {
     }
   };
 
-  const handleExit = async () => {
-    const ok = window.confirm(
-      'Exit the lab?\n\nYour completed lessons and current code draft are saved on this device and will be restored when you sign in again with the same email.'
-    );
-    if (!ok) return;
-    // Deliberate exit: tell AntiCheatGuard not to warn about leaving fullscreen.
-    markIntentionalExit();
+  const handleExit = () => setShowExitOptions(true);
+
+  const completeExit = async (clearFaceData: boolean) => {
+    if (clearFaceData && user?.sub) clearFaceLocalData(user.sub);
+    setShowExitOptions(false);
     await exitAppFullscreen();
     handleSignOut();
   };
@@ -295,7 +295,20 @@ export function GoogleAuthBar() {
   if (user) {
     const needsProfile = !user.rollNo;
     return (
-      <div className="flex items-center gap-3 text-sm">
+      <div className="relative flex w-full min-w-0 max-w-full flex-wrap items-center justify-end gap-2 text-sm sm:w-auto">
+        {showExitOptions && (
+          <div className="fixed inset-0 z-[10002] flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-labelledby="exit-options-title">
+            <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-2xl">
+              <h2 id="exit-options-title" className="m-0 text-lg font-bold">Exit the lab?</h2>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Lesson progress and code drafts stay on this device. Choose whether to erase FaceGuard data from this device too.</p>
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                <button type="button" onClick={() => setShowExitOptions(false)} className="rounded-md border px-3 py-2 text-sm">Cancel</button>
+                <button type="button" onClick={() => void completeExit(false)} className="rounded-md border border-blue-600 px-3 py-2 text-sm text-blue-700 dark:text-blue-300">Exit and keep face data</button>
+                <button type="button" onClick={() => void completeExit(true)} className="rounded-md bg-red-700 px-3 py-2 text-sm font-semibold text-white">Exit and erase face data</button>
+              </div>
+            </div>
+          </div>
+        )}
         {needsProfile && (
           <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
             <form
@@ -335,7 +348,7 @@ export function GoogleAuthBar() {
               <div className="flex items-center justify-between mt-6">
                 <button
                   type="button"
-                  onClick={handleSignOut}
+                  onClick={handleExit}
                   className="text-sm font-medium text-slate-500 hover:bg-slate-100 px-4 py-2 rounded-full cursor-pointer"
                 >
                   Sign out
@@ -354,7 +367,7 @@ export function GoogleAuthBar() {
         <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
           Progress: {completedCount}/{CURRICULUM_LESSONS.length}
         </span>
-        <div className="flex items-center gap-2 px-2.5 py-1 rounded-full border border-tk-elements-app-borderColor bg-tk-elements-app-backgroundColor">
+        <div className="flex min-w-0 max-w-full items-center gap-2 px-2.5 py-1 rounded-full border border-tk-elements-app-borderColor bg-tk-elements-app-backgroundColor">
           {user.picture ? (
             <img src={user.picture} alt={user.name} className="w-5 h-5 rounded-full" />
           ) : (
@@ -362,7 +375,7 @@ export function GoogleAuthBar() {
               {user.name.charAt(0).toUpperCase()}
             </span>
           )}
-          <span className="font-medium max-w-[160px] truncate" title={user.email}>
+          <span className="font-medium max-w-[90px] sm:max-w-[160px] truncate" title={user.email}>
             {user.email}
           </span>
           {user.rollNo && (
@@ -374,20 +387,20 @@ export function GoogleAuthBar() {
         {inFullscreen ? (
           <button
             type="button"
-            onClick={() => void enterAppFullscreen()}
+            onClick={() => void exitAppFullscreen()}
             className="px-2.5 py-1 rounded-md text-xs font-medium border border-tk-elements-app-borderColor hover:bg-blue-500/10 hover:text-blue-600 transition-colors cursor-pointer"
-            title="Enter full screen"
+            title="Exit full screen"
           >
-            ⛶ Fullscreen
+            ⛶ <span className="hidden sm:inline">Exit fullscreen</span><span className="sm:hidden">Exit</span>
           </button>
         ) : (
           <button
             type="button"
             onClick={() => void enterAppFullscreen()}
             className="px-3 py-1.5 rounded-md text-xs font-bold border-2 border-amber-500 bg-amber-500/20 text-amber-700 dark:text-amber-300 hover:bg-amber-500/35 transition-colors cursor-pointer animate-pulse"
-            title="Full screen is required during the lab — click to enter"
+            title="Enter fullscreen if you prefer a larger lab view"
           >
-            ⛶ Enter Fullscreen (required)
+            ⛶ <span className="hidden sm:inline">Enter Fullscreen (optional)</span><span className="sm:hidden">Fullscreen</span>
           </button>
         )}
         <button
@@ -397,13 +410,6 @@ export function GoogleAuthBar() {
           title="Exit the lab (progress and draft are saved on this device)"
         >
           Exit
-        </button>
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="px-2.5 py-1 rounded-md text-xs font-medium border border-tk-elements-app-borderColor hover:bg-red-500/10 hover:text-red-500 transition-colors cursor-pointer"
-        >
-          Sign out
         </button>
       </div>
     );
@@ -442,7 +448,7 @@ export function GoogleAuthBar() {
           )}
           {error && <p className="text-xs text-red-500 mt-4">{error}</p>}
           <p className="text-[11px] text-slate-400 mt-6">
-            During the lab, copy/paste, right-click, Esc and screenshots are disabled.
+            Normal browser, keyboard, zoom and accessibility controls remain available during the lab.
           </p>
         </div>
       </div>

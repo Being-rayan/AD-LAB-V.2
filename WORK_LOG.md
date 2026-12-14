@@ -3,6 +3,14 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-14 — Phase 4 FaceGuard, offline checks, privacy, and usability
+
+- **Request:** Fix audit findings 19–23 and 30; document and verify the changes.
+- **Changed:** FaceGuard now verifies signed overrides with the server, offers a restart after failed first enrollment, and presents retryable camera/model errors. Offline checks wait for a ready editor and settled FaceGuard/phone-model state, have bounded prompts and recovery, save drafts before navigation, and treat typing-rate changes as uncertain. Evidence keeps at most eight records: first enrollment, latest final, latest override, newest violations, then newest remaining. Expired face profiles and observations are cleared across all browser accounts on startup; shared-computer Exit can erase them without erasing drafts. Added a dry-run-first 180-day Drive archive cleanup tool. Removed the global anti-cheat input blocker and automatic fullscreen requests, fixed Next Lesson contrast, and made the mobile header wrap.
+- **Resolution:** Camera, phone, fullscreen, and typing observations never deduct marks. The phone CDN request settles before offline checks begin; a failed request leaves face matching active and can be retried online. Local face data expires after 30 unused days; archived PDFs are retained for 180 days by default and move to Drive Trash only after the administrator runs the explicit apply command.
+- **Checks:** `npm run test:security` passed (12); synthetic browser test passed for forged overrides, synthetic no-face enrollment/restart, busy-camera retry, signed override, no automatic fullscreen, 390px header, contrast, keyboard/context-menu behavior, and cleanup of another student's expired face data while preserving drafts. Workflow (4), submission (7, including mocked archive-retention dry run/apply), and report-render (2) tests passed. `npm run build` passed with 0 Astro errors/warnings, 24 starter hints, all 19 lesson routes, Node 24 output, and no solution artifacts. Vite still reports its existing dynamic-import/chunk-size warnings. `git diff --check` passed.
+- **Limits:** No physical camera or live Drive credentials were available; camera accuracy and remote archive cleanup were not tested. The build still reports the existing FaceGuard static/dynamic import and large-chunk warnings.
+
 ## 2026-12-14 — Phase 3 grading and submission recovery
 
 - **Request:** Fix audit findings 7, 8, 10, 14–18, 24, and 25; document, verify, and push to main.

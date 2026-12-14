@@ -111,6 +111,9 @@ export function verifySignedPayload<T>(token: string, purpose: 'session' | 'grad
          !['google', 'google-demo'].includes(String(parsed.provider)) ||
          parsed.mode !== ((process.env.PUBLIC_LAB_MODE || import.meta.env?.PUBLIC_LAB_MODE) === 'practice' ? 'practice' : 'assessed') ||
          (parsed.mode === 'assessed' && (parsed.provider !== 'google' || typeof parsed.rollNo !== 'string' || !parsed.rollNo)))) return null;
+    if (purpose === 'face-override' &&
+        (typeof parsed.sub !== 'string' || parsed.sub.length > 255 ||
+         parsed.exp - parsed.iat > 2 * 60 * 60 * 1000)) return null;
     if (purpose === 'grade' &&
         (typeof parsed.email !== 'string' || !parsed.email ||
          typeof parsed.sourceHash !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.sourceHash) ||

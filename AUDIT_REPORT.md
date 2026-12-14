@@ -25,6 +25,27 @@ The descriptions below remain the baseline audit. Findings 7, 8, 10, 14–18,
 The browser no longer clears student work on a download click. The student
 must explicitly select **Finish and clear this device** after saving the PDF.
 
+## Phase 4 update — 14 December 2026
+
+| Findings | Current status | Evidence and remaining check |
+|---|---|---|
+| 19 — fabricated local override | Fixed locally | The override API issues a signed purpose-bound token. A separate authenticated endpoint verifies signature, purpose, expiry, lifetime, and matching student subject on startup and at least every 30 seconds. A synthetic browser test stored a forged local token; the server rejected it and the client removed it. |
+| 20 — first enrollment recovery | Fixed locally | Failed first enrollment offers **Restart face enrollment** only when no face descriptor exists. Returning students cannot replace an existing faceprint from that route. Synthetic browser coverage exercised the first-enrollment error/retry path; no real face was captured. |
+| 21 — transient camera/model failures | Fixed locally; real-device accuracy pending | Permission, missing/busy camera, unsupported browser, model load, and inference failures show distinct retryable messages. Failed face/phone model promises reset. Synthetic model failures were retried successfully; inference errors remain distinct from a genuine no-face result. Real camera, glasses, lighting, and phone-detection accuracy were not tested. |
+| 22 — evidence cap | Fixed locally | Browser storage, report API, and PDF rendering share a strict eight-snapshot sanitizer and retention order: first enrollment, latest final, latest override, newest violations, then newest remaining records. A synthetic list beyond the cap retained exactly eight valid records in chronological display order. |
+| 23 — offline checks | Fixed locally | Checks wait for a visible, ready editor and eight recent editor-input events; enabled FaceGuard must initialize and the phone-model CDN request must settle. The Wi-Fi-off prompt is bounded at two minutes; restoration is bounded at five minutes with two two-minute retries, then a save-and-continue option. Navigation attempts flush drafts, and typing-rate changes are labeled uncertain with no score effect. Tests cover readiness, bounded timeouts, and uncertainty classification. |
+| 30 — mobile controls | Fixed locally | At 390px, the synthetic browser test found no header overflow, measured Next Lesson contrast at or above 4.5:1, and confirmed a normal browser keyboard shortcut is not canceled. The global anti-cheat key/input blocker was removed; fullscreen is optional. |
+
+Face descriptors, images, snapshots, overrides, and FaceGuard observations are
+cleared at app startup after 30 days without local use (or when their activity
+timestamp is missing/invalid); shared-computer Exit offers explicit face-data
+erasure while preserving drafts. Archived PDFs may contain face evidence and
+are retained in Drive for 180 days by default. `npm run archives:prune` previews candidates;
+`npm run archives:prune -- --apply` moves validated expired Lab 2 reports to
+Drive Trash. The archive cleanup was not run without the instructor's live
+Drive credentials. The browser checks used Chrome's synthetic camera; no
+consented real-camera test or live archive cleanup was available.
+
 ## Organization policy update — 14 December 2026
 
 Assessed sign-in now reads `ORG_ALLOWED_HOSTED_DOMAINS` and

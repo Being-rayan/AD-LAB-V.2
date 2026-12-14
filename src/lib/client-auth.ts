@@ -1,5 +1,7 @@
 import { CURRICULUM_LESSONS } from './curriculum';
 import { PROJECT_LESSON_ID, SCORING } from './lab-config';
+import { retainFaceEvidence, MAX_FACE_EVIDENCE, type FaceEvidenceRecord } from './evidence-retention';
+import { isFaceDataExpired } from './face-data-retention';
 
 export interface ClientUser {
   purpose: 'session';
@@ -30,6 +32,8 @@ const FACE_IMAGE_PREFIX = 'tk_face_image_v1_';
 const FACE_SNAPS_PREFIX = 'tk_face_snaps_v1_';
 const CHEAT_EVENTS_PREFIX = 'tk_cheat_events_v1_';
 const FACE_OVERRIDE_PREFIX = 'tk_face_override_v1_';
+const FACE_ACTIVITY_PREFIX = 'tk_face_activity_v1_';
+const FACE_CONSENT_PREFIX = 'tk_face_consent_v1_';
 
 /** Free attempts ("turns") per exercise before the penalty kicks in. */
 export const FREE_ATTEMPTS = SCORING.lessonFreeAttempts;
@@ -50,9 +54,9 @@ export const SKIP_PENALTY_TENTHS = SCORING.lessonSkipPenaltyTenths;
 export const PROJECT_SKIP_PENALTY = SCORING.projectSkipPenaltyTenths / 10;
 
 /**
- * No-expiry rule: progress, drafts, attempt counts, skips, and face data in
- * localStorage NEVER expire on a timer. They persist on this device until the
- * final assignment submission (PDF report) wipes them via clearAllLocalState.
+ * Progress, drafts, local attempt counts, and skips have no timer expiry.
+ * Face data is kept locally for up to 30 days after last use and may be
+ * cleared explicitly on shared computers or after final submission.
  * The 24h session token expiry only forces a re-login; re-logging in with the
  * same account restores everything keyed by that student's sub.
  */
@@ -277,29 +281,91 @@ export function getSkipPenalty(skippedLessonIds: string[]): number {
 }
 
 /**
- * FaceGuard data (client-side only, never uploaded except the enrollment
- * snapshot image sent once with the PDF report request at submission):
+ * FaceGuard data (client-side only until report submission; selected
+ * evidence snapshots are sent with the PDF request at submission):
  *  - descriptor: 128-number faceprint of the most prominent face at enrollment
  *  - image: enrollment snapshot (data URL) printed on PDF page 1
  *  - snaps: evidence snapshots (enrollment/final/violation) + violation log,
  *    capped so localStorage and the PDF request stay small
  *  - override: server-issued instructor bypass token + expiry
- * All are wiped by clearAllLocalState at final submission; none expire on a
- * timer before then.
+ * All are wiped by clearAllLocalState at final submission and automatically
+ * expire after thirty days without recorded local use.
  */
-export interface FaceEvidenceSnapshot {
-  at: string;
-  kind: 'enroll' | 'violation' | 'final' | 'override';
-  reason?: string;
-  /** JPEG data URL, downscaled (~10–25 KB). Null when camera was unavailable. */
-  image: string | null;
+export type FaceEvidenceSnapshot = FaceEvidenceRecord;
+export const MAX_EVIDENCE_SNAPSHOTS = MAX_FACE_EVIDENCE;
+
+function faceDataKeys(sub: string): string[] {
+  return [FACE_DESCRIPTOR_PREFIX, FACE_IMAGE_PREFIX, FACE_SNAPS_PREFIX,
+    FACE_OVERRIDE_PREFIX, FACE_ACTIVITY_PREFIX, CHEAT_EVENTS_PREFIX].map((prefix) => `${prefix}${sub}`);
 }
 
-export const MAX_EVIDENCE_SNAPSHOTS = 8;
+export function clearFaceLocalData(sub: string): void {
+  if (typeof window === 'undefined' || !sub) return;
+  try {
+    for (const key of faceDataKeys(sub)) localStorage.removeItem(key);
+    sessionStorage.removeItem(`${FACE_CONSENT_PREFIX}${sub}`);
+  } catch { /* storage may be unavailable in private browsing */ }
+}
+
+/** Clean expired face data for every student on this browser at app startup. */
+export function cleanupExpiredFaceData(now = Date.now()): number {
+  if (typeof window === 'undefined') return 0;
+  const prefixes = [FACE_DESCRIPTOR_PREFIX, FACE_IMAGE_PREFIX, FACE_SNAPS_PREFIX,
+    FACE_OVERRIDE_PREFIX, FACE_ACTIVITY_PREFIX, CHEAT_EVENTS_PREFIX];
+  const subjects = new Set<string>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const prefix = prefixes.find((candidate) => key.startsWith(candidate));
+      if (prefix) {
+        const sub = key.slice(prefix.length);
+        if (sub) subjects.add(sub);
+      }
+    }
+    let removed = 0;
+    for (const sub of subjects) {
+      const lastActivity = Number(localStorage.getItem(`${FACE_ACTIVITY_PREFIX}${sub}`));
+      if (!Number.isFinite(lastActivity) || lastActivity <= 0 || isFaceDataExpired(lastActivity, now)) {
+        clearFaceLocalData(sub);
+        removed += 1;
+      }
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
+export function hasFaceConsent(sub: string): boolean {
+  if (typeof window === 'undefined' || !sub) return false;
+  try { return sessionStorage.getItem(`${FACE_CONSENT_PREFIX}${sub}`) === 'accepted'; }
+  catch { return false; }
+}
+
+export function setFaceConsent(sub: string): void {
+  if (typeof window === 'undefined' || !sub) return;
+  try { sessionStorage.setItem(`${FACE_CONSENT_PREFIX}${sub}`, 'accepted'); }
+  catch { /* consent remains in component state for this page */ }
+}
+
+/** Delete abandoned on-device faceprints, images, and overrides after 30 days. */
+export function touchFaceData(sub: string): void {
+  if (typeof window === 'undefined' || !sub) return;
+  try {
+    const key = `${FACE_ACTIVITY_PREFIX}${sub}`;
+    const previous = Number(localStorage.getItem(key));
+    const now = Date.now();
+    if (isFaceDataExpired(previous, now)) clearFaceLocalData(sub);
+    const last = Number(localStorage.getItem(key));
+    if (!last || now - last >= 5 * 60_000) localStorage.setItem(key, String(now));
+  } catch { /* storage may be unavailable */ }
+}
 
 export function saveFaceDescriptor(sub: string, descriptor: number[]): void {
   if (typeof window === 'undefined' || !sub) return;
   try {
+    touchFaceData(sub);
     localStorage.setItem(`${FACE_DESCRIPTOR_PREFIX}${sub}`, JSON.stringify(descriptor));
   } catch {
     // ignore
@@ -309,6 +375,7 @@ export function saveFaceDescriptor(sub: string, descriptor: number[]): void {
 export function getFaceDescriptor(sub: string): number[] | null {
   if (typeof window === 'undefined' || !sub) return null;
   try {
+    touchFaceData(sub);
     const raw = localStorage.getItem(`${FACE_DESCRIPTOR_PREFIX}${sub}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
@@ -329,6 +396,7 @@ export function getFaceDescriptor(sub: string): number[] | null {
 export function saveFaceDescriptors(sub: string, descriptors: number[][]): void {
   if (typeof window === 'undefined' || !sub || descriptors.length === 0) return;
   try {
+    touchFaceData(sub);
     localStorage.setItem(`${FACE_DESCRIPTOR_PREFIX}${sub}`, JSON.stringify(descriptors));
   } catch {
     // ignore
@@ -338,6 +406,7 @@ export function saveFaceDescriptors(sub: string, descriptors: number[][]): void 
 export function getFaceDescriptors(sub: string): number[][] {
   if (typeof window === 'undefined' || !sub) return [];
   try {
+    touchFaceData(sub);
     const raw = localStorage.getItem(`${FACE_DESCRIPTOR_PREFIX}${sub}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -354,8 +423,10 @@ export function getFaceDescriptors(sub: string): number[][] {
 }
 
 export function saveFaceImage(sub: string, imageDataUrl: string): void {
-  if (typeof window === 'undefined' || !sub || !imageDataUrl) return;
+  if (typeof window === 'undefined' || !sub ||
+      !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl) || imageDataUrl.length > 400_000) return;
   try {
+    touchFaceData(sub);
     localStorage.setItem(`${FACE_IMAGE_PREFIX}${sub}`, imageDataUrl);
   } catch {
     // Quota exceeded: face image is best-effort for the PDF.
@@ -365,6 +436,7 @@ export function saveFaceImage(sub: string, imageDataUrl: string): void {
 export function getFaceImage(sub: string): string | null {
   if (typeof window === 'undefined' || !sub) return null;
   try {
+    touchFaceData(sub);
     return localStorage.getItem(`${FACE_IMAGE_PREFIX}${sub}`);
   } catch {
     return null;
@@ -374,29 +446,27 @@ export function getFaceImage(sub: string): string | null {
 export function getFaceSnapshots(sub: string): FaceEvidenceSnapshot[] {
   if (typeof window === 'undefined' || !sub) return [];
   try {
+    touchFaceData(sub);
     const raw = localStorage.getItem(`${FACE_SNAPS_PREFIX}${sub}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as FaceEvidenceSnapshot[]) : [];
+    const normalized = retainFaceEvidence(parsed);
+    if (JSON.stringify(parsed) !== JSON.stringify(normalized)) {
+      localStorage.setItem(`${FACE_SNAPS_PREFIX}${sub}`, JSON.stringify(normalized));
+    }
+    return normalized;
   } catch {
     return [];
   }
 }
 
-/** Append an evidence snapshot, keeping enroll/final and the newest violations (capped). */
+/** Keep first enrollment, latest final/override, then the newest evidence. */
 export function addFaceSnapshot(sub: string, snap: FaceEvidenceSnapshot): FaceEvidenceSnapshot[] {
   if (typeof window === 'undefined' || !sub) return [];
-  const snaps = getFaceSnapshots(sub);
-  snaps.push(snap);
-  let next = snaps;
-  if (snaps.length > MAX_EVIDENCE_SNAPSHOTS) {
-    const pinned = snaps.filter((s) => s.kind === 'enroll' || s.kind === 'final' || s.kind === 'override');
-    const violations = snaps.filter((s) => s.kind === 'violation');
-    const room = Math.max(0, MAX_EVIDENCE_SNAPSHOTS - pinned.length);
-    next = [...pinned, ...violations.slice(-room)].sort((a, b) => a.at.localeCompare(b.at));
-  }
+  const next = retainFaceEvidence([...getFaceSnapshots(sub), snap]);
   try {
     localStorage.setItem(`${FACE_SNAPS_PREFIX}${sub}`, JSON.stringify(next));
+    touchFaceData(sub);
   } catch {
     // ignore
   }
@@ -408,53 +478,53 @@ export function getFaceViolationCount(sub: string): number {
 }
 
 export function setFaceOverride(sub: string, token: string, exp: number): void {
-  if (typeof window === 'undefined' || !sub) return;
+  if (typeof window === 'undefined' || !sub || !token || !Number.isFinite(exp)) return;
   try {
+    touchFaceData(sub);
     localStorage.setItem(`${FACE_OVERRIDE_PREFIX}${sub}`, JSON.stringify({ token, exp }));
   } catch {
     // ignore
   }
 }
 
-export function hasFaceOverride(sub: string): boolean {
-  if (typeof window === 'undefined' || !sub) return false;
+export function getFaceOverrideToken(sub: string): string | null {
+  if (typeof window === 'undefined' || !sub) return null;
   try {
+    touchFaceData(sub);
     const raw = localStorage.getItem(`${FACE_OVERRIDE_PREFIX}${sub}`);
-    if (!raw) return false;
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as { token?: string; exp?: number };
-    return !!parsed?.token && typeof parsed.exp === 'number' && Date.now() < parsed.exp;
+    return typeof parsed?.token === 'string' && typeof parsed.exp === 'number' && Date.now() < parsed.exp
+      ? parsed.token : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function clearFaceOverride(sub: string): void {
+  if (typeof window === 'undefined' || !sub) return;
+  try { localStorage.removeItem(`${FACE_OVERRIDE_PREFIX}${sub}`); } catch { /* ignore */ }
 }
 
 /**
  * Wipe ALL local state for a student (session, completed lessons, drafts,
  * attempt counts, skips, face descriptor/image/snapshots, face override).
  * Called after the full assignment is submitted so the next student on this
- * device starts fresh. This is the ONLY way progress/face data is cleared —
- * nothing expires on a timer before submission.
+ * device starts fresh. Abandoned face data also expires after 30 days.
  */
 /**
- * Integrity ("possible cheat") event log — timestamped suspicious-event
- * records from FaceGuard and AntiCheatGuard. Printed in red at the end of the PDF report
- * for instructor review (never an automatic deduction). Client-reported
- * like attempts/skips: a deterrent/evidence trail, not tamper-proof.
- * No expiry; wiped by clearAllLocalState at final submission.
- */
-/**
- * Only genuinely suspicious events are logged (printed in red in the PDF):
- * a different person, a phone, or a camera change.
+ * Face mismatch, phone, and camera-change signals are logged as indicators;
+ * offline typing changes are explicitly uncertain observations.
  * Routine re-verifications (face briefly absent, looking away, challenge
- * retries, blocked keys, fullscreen exits) still warn/re-verify in the UI
- * but are NOT logged.
+ * retries, fullscreen changes, keyboard shortcuts, and tab changes are not
+ * logged. These client-reported observations are contextual only,
+ * are not tamper-proof, and are removed with face data after 30 days unused.
  */
 export type CheatEventType =
   | 'face-mismatch'
   | 'phone-detected'
   | 'camera-change'
-  | 'connectivity-flag'
-  | 'screenshot-attempt';
+  | 'offline-typing-change';
 
 export interface CheatEvent {
   at: string;
@@ -463,7 +533,7 @@ export interface CheatEvent {
 }
 
 const CHEAT_EVENT_TYPES: CheatEventType[] = [
-  'face-mismatch', 'phone-detected', 'camera-change', 'connectivity-flag', 'screenshot-attempt',
+  'face-mismatch', 'phone-detected', 'camera-change', 'offline-typing-change',
 ];
 
 export function getCheatEvents(sub: string): CheatEvent[] {
@@ -486,7 +556,7 @@ export function recordCheatEvent(sub: string, type: CheatEventType, detail: stri
   try {
     const events = getCheatEvents(sub);
     const now = Date.now();
-    // Throttle repeats (e.g. held-down blocked keys, per-tick detections):
+    // Throttle repeats (e.g. sustained detections):
     // same type+detail within 30s is recorded once.
     const last = events[events.length - 1];
     if (last && last.type === type && last.detail === detail && now - Date.parse(last.at) < 30_000) {
@@ -510,7 +580,7 @@ export function clearAllLocalState(sub?: string): void {
       localStorage.removeItem(`${FACE_IMAGE_PREFIX}${userSub}`);
       localStorage.removeItem(`${FACE_SNAPS_PREFIX}${userSub}`);
       localStorage.removeItem(`${CHEAT_EVENTS_PREFIX}${userSub}`);
-      localStorage.removeItem(`${FACE_OVERRIDE_PREFIX}${userSub}`);
+      clearFaceLocalData(userSub);
       const prefixes = [
         `${DRAFT_PREFIX}${userSub}_`,
         `${ATTEMPTS_PREFIX}${userSub}_`,

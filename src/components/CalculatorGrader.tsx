@@ -181,6 +181,7 @@ export function CalculatorGrader() {
     const flushBeforeSelection = () => save();
     document.addEventListener('input', saveCurrentInput, true);
     document.addEventListener('pointerdown', flushBeforeSelection, true);
+    window.addEventListener('tk-save-drafts', save);
     window.addEventListener('pagehide', save);
     return () => {
       clearInterval(interval);
@@ -188,6 +189,7 @@ export function CalculatorGrader() {
       if (typeof unsubscribe === 'function') unsubscribe();
       document.removeEventListener('input', saveCurrentInput, true);
       document.removeEventListener('pointerdown', flushBeforeSelection, true);
+      window.removeEventListener('tk-save-drafts', save);
       window.removeEventListener('pagehide', save);
       save();
     };

@@ -9,7 +9,8 @@ import { build } from 'esbuild';
 import { signPayload } from '../src/lib/server-crypto.ts';
 import { sourceFingerprint, scoringFingerprint } from '../src/lib/submission-fingerprint.ts';
 import { submissionFileName, uploadSubmission, findArchivedSubmission,
-  downloadArchivedSubmission } from '../src/lib/drive-upload.ts';
+  downloadArchivedSubmission, listExpiredArchiveSubmissions,
+  pruneExpiredArchiveSubmissions } from '../src/lib/drive-upload.ts';
 
 process.env.AUTH_SECRET = 'a'.repeat(64);
 process.env.PUBLIC_LAB_MODE = 'practice';
@@ -136,6 +137,45 @@ test('Drive uses the upload endpoint, stable metadata, and verifies the archived
     await assert.rejects(downloadArchivedSubmission({ ...archived, sha256: '0'.repeat(64) }), /checksum/);
     duplicate = true;
     await assert.rejects(findArchivedSubmission(user), /Multiple archived reports/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    delete process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+    delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+    delete process.env.DRIVE_ROOT_FOLDER_ID;
+  }
+});
+
+test('archive cleanup selects only old Lab 2 PDFs and defaults to dry run', async () => {
+  const previousFetch = globalThis.fetch;
+  const key = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+    type: 'pkcs8', format: 'pem',
+  });
+  process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'archive@example.org';
+  process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = key;
+  process.env.DRIVE_ROOT_FOLDER_ID = 'folder-one';
+  const valid = {
+    id: 'expired-pdf', name: submissionFileName({ sub: 'expired-student' }),
+    mimeType: 'application/pdf', createdTime: new Date(Date.now() - 200 * 24 * 60 * 60 * 1000).toISOString(),
+    parents: ['folder-one'], appProperties: { labId: 'lab-2', studentSub: 'expired-student' },
+  };
+  let patchCalls = 0;
+  globalThis.fetch = async (input, options = {}) => {
+    const url = String(input);
+    if (url.includes('/token')) return Response.json({ access_token: 'retention-test-token', expires_in: 3600 });
+    if (url.includes('/files?')) return Response.json({ files: [valid, { ...valid, id: 'not-a-pdf', mimeType: 'text/plain' }] });
+    if (options.method === 'PATCH') { patchCalls++; return Response.json({ id: 'expired-pdf', trashed: true }); }
+    if (url.includes('/files/expired-pdf?fields=')) return Response.json({ ...valid, trashed: false });
+    throw new Error(`Unexpected retention request ${url}`);
+  };
+  try {
+    const candidates = await listExpiredArchiveSubmissions(180);
+    assert.deepEqual(candidates.map((file) => file.id), ['expired-pdf']);
+    const dryRun = await pruneExpiredArchiveSubmissions({ days: 180 });
+    assert.equal(dryRun.trashed, 0);
+    assert.equal(patchCalls, 0);
+    const applied = await pruneExpiredArchiveSubmissions({ days: 180, apply: true });
+    assert.equal(applied.trashed, 1);
+    assert.equal(patchCalls, 1);
   } finally {
     globalThis.fetch = previousFetch;
     delete process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
