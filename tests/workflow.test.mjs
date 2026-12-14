@@ -46,7 +46,7 @@ test('official ledger ignores browser counts and validates database response', a
       : { attempts: { promises: 4, invented: 999 }, skipped: ['fetch-api', 'invented'] }), { status: 200 });
   };
   try {
-    const user = { sub, email: 'student@kiit.ac.in', name: 'Student', rollNo: '123', mode: 'assessed' };
+    const user = { sub, email: 'student@example.org', name: 'Student', rollNo: '123', mode: 'assessed' };
     const eventId = crypto.randomUUID();
     assert.deepEqual(await records.recordAssessmentEvent(user, 'promises', 'attempt', eventId),
       { attemptCount: 4, skipped: false });
@@ -86,7 +86,7 @@ test('assessed skip score comes from durable ledger, not browser counts', async 
   try {
     const now = Date.now();
     const token = gradeRoute.signPayload({ purpose: 'session', mode: 'assessed', sub,
-      email: 'student@kiit.ac.in', name: 'Student', rollNo: '123', provider: 'google', iat: now, exp: now + 60_000 });
+      email: 'student@example.org', name: 'Student', rollNo: '123', provider: 'google', iat: now, exp: now + 60_000 });
     const request = new Request('http://localhost/api/grade-calculator', {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ eventId: crypto.randomUUID(), skipProject: true,

@@ -3,6 +3,14 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-14 — Make assessed sign-in organization based
+
+- **Request:** Remove the KIIT-specific assessed login configuration so the lab can serve any approved organization.
+- **Changed:** Renamed the server-only domain and roster settings to `ORG_ALLOWED_HOSTED_DOMAINS` and `ORG_STUDENT_ROSTER_JSON`, removed the KIIT example domain, and updated setup, audit status, upgrade prompts, and identity tests. The server now requires the verified email domain to match the exact Google hosted-domain claim as well as the configured allowlist.
+- **Resolution:** An organization supplies its own exact Google Workspace domain and approved account-to-roll roster. Assessed mode still fails closed when either is missing; practice login remains separate.
+- **Checks:** Seven security tests and four workflow tests passed; the organization identity test covers wrong hosted domain, wrong email domain, missing configuration, unverified email, and unlisted account. Production build passed.
+- **Deployment:** Existing assessed deployments must rename the two environment variables and provide their organization values before students can sign in.
+
 ## 2026-12-14 — Phase 2 exercise workflow and official records
 
 - **Request:** Fix audit findings 2, 4, 9, 11, 12, and 13; verify student flows and push to main.

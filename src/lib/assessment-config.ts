@@ -4,12 +4,12 @@ export function isPracticeMode(): boolean {
 }
 
 export function approvedStudent(sub: string, email: string, hostedDomain: string | undefined) {
-  const domains = (process.env.KIIT_ALLOWED_HOSTED_DOMAINS || '')
+  const domains = (process.env.ORG_ALLOWED_HOSTED_DOMAINS || '')
     .split(',').map((value) => value.trim().toLowerCase()).filter(Boolean);
   if (!hostedDomain || !domains.includes(hostedDomain.toLowerCase()) ||
-      !domains.some((domain) => email.toLowerCase().endsWith('@' + domain))) return null;
+      !email.toLowerCase().endsWith('@' + hostedDomain.toLowerCase())) return null;
   try {
-    const roster = JSON.parse(process.env.KIIT_STUDENT_ROSTER_JSON || '{}') as Record<string, unknown>;
+    const roster = JSON.parse(process.env.ORG_STUDENT_ROSTER_JSON || '{}') as Record<string, unknown>;
     const entry = roster[sub] as { email?: unknown; name?: unknown; rollNo?: unknown } | undefined;
     if (!entry || typeof entry.email !== 'string' || entry.email.toLowerCase() !== email.toLowerCase() ||
         typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 120 ||

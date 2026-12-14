@@ -8,6 +8,15 @@ below as current. Tests used isolated browser profiles,
 synthetic students, local reports, and mocked external services where stated.
 No production account, submission, or instructor Drive folder was changed.
 
+## Organization policy update — 14 December 2026
+
+Assessed sign-in now reads `ORG_ALLOWED_HOSTED_DOMAINS` and
+`ORG_STUDENT_ROSTER_JSON`. Any organization can supply its exact Google
+Workspace domains and approved student roster. The original KIIT wording
+below is retained as historical audit context; it is not a current hard-coded
+login restriction. Existing deployments must rename and set the environment
+variables before assessed sign-in will work.
+
 ## Phase 2 update — 14 December 2026
 
 | Finding | Current status | Evidence and remaining check |
@@ -25,7 +34,7 @@ The original finding descriptions below remain as the baseline audit evidence.
 
 | Finding | Current status | Evidence and remaining check |
 |---|---|---|
-| 1 — KIIT-only sign-in | Implemented in code; deployment pending | Assessed mode requires an exact Google `hd` allowlist and server-only roster keyed by verified `sub`. Local identity tests pass. Real KIIT OAuth and roster values must be configured and checked on the deployed site. |
+| 1 — organization sign-in | Implemented in code; deployment pending | Assessed mode requires exact configured Google Workspace `hd` values and a server-only roster keyed by verified `sub`. Local identity tests pass. Real organization OAuth and roster values must be configured and checked on the deployed site. |
 | 3 — grading-server network requests | Implemented; deployment pending | Playwright blocks requests except the project's local GET assets, blocks WebSockets and service workers, and applies a project CSP. A real local Chrome test confirmed a submitted external image made zero requests. Vercel Chromium still needs verification. |
 | 5 — token types | Implemented in code | Session, grade, and override tokens have distinct purposes, required expiry, and checked fields. Wrong-purpose and expired-token tests pass. Existing stored sessions must re-login. |
 | 6 — editable report identity | Implemented for assessed mode | The roster supplies the signed name and roll number, and the profile route rejects changes in assessed mode. Practice identities remain editable by design. |

@@ -15,18 +15,25 @@ process.env.AUTH_SECRET = 'a'.repeat(64);
 process.env.PUBLIC_LAB_MODE = 'practice';
 
 test('approved roster requires exact hosted domain, email, and Google sub', () => {
-  process.env.KIIT_ALLOWED_HOSTED_DOMAINS = 'kiit.ac.in';
-  process.env.KIIT_STUDENT_ROSTER_JSON = JSON.stringify({
-    'google-1': { email: 'student@kiit.ac.in', name: 'Student', rollNo: '123' },
+  process.env.ORG_ALLOWED_HOSTED_DOMAINS = 'example.org,academy.example';
+  process.env.ORG_STUDENT_ROSTER_JSON = JSON.stringify({
+    'google-1': { email: 'student@example.org', name: 'Student', rollNo: '123' },
+    'google-2': { email: 'student@academy.example', name: 'Second Student', rollNo: '456' },
   });
-  assert.deepEqual(approvedStudent('google-1', 'student@kiit.ac.in', 'kiit.ac.in'),
+  assert.deepEqual(approvedStudent('google-1', 'student@example.org', 'example.org'),
     { name: 'Student', rollNo: '123' });
-  assert.equal(approvedStudent('google-1', 'student@kiit.ac.in.example.com', 'kiit.ac.in'), null);
-  assert.equal(approvedStudent('google-1', 'student@kiit.ac.in', 'kiit.ac.in.example.com'), null);
-  assert.equal(approvedStudent('google-2', 'student@kiit.ac.in', 'kiit.ac.in'), null);
+  assert.equal(approvedStudent('google-1', 'student@example.org.attacker.com', 'example.org'), null);
+  assert.equal(approvedStudent('google-1', 'student@example.org', 'example.org.attacker.com'), null);
+  assert.deepEqual(approvedStudent('google-2', 'student@academy.example', 'academy.example'),
+    { name: 'Second Student', rollNo: '456' });
+  assert.equal(approvedStudent('google-3', 'student@example.org', 'example.org'), null);
+  assert.equal(approvedStudent('google-1', 'student@example.org', 'academy.example'), null);
+  delete process.env.ORG_ALLOWED_HOSTED_DOMAINS;
+  assert.equal(approvedStudent('google-1', 'student@example.org', 'example.org'), null);
+  process.env.ORG_ALLOWED_HOSTED_DOMAINS = 'example.org,academy.example';
   process.env.PUBLIC_LAB_MODE = 'assessed';
-  assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@kiit.ac.in',
-    email_verified: false, hd: 'kiit.ac.in' }), null);
+  assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@example.org',
+    email_verified: false, hd: 'example.org' }), null);
   assert.equal(approvedGoogleIdentity({ sub: 'google-1', email: 'student@gmail.com',
     email_verified: true, hd: undefined }), null);
   process.env.PUBLIC_LAB_MODE = 'practice';
