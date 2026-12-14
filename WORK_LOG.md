@@ -3,6 +3,12 @@
 This file records project changes and fixes in plain language. New entries go
 at the top.
 
+## 2026-12-14 — Local practice launch
+
+- **Request:** Run the project and open it in Chrome.
+- **Changed:** Started the local server in practice mode with demo login enabled and FaceGuard disabled for this preview. Corrected the login copy to match optional fullscreen behavior.
+- **Checks:** Chrome shows the local lesson and practice sign-in form. No production credentials or local `.env` settings were changed.
+
 ## 2026-12-14 — Phase 4 FaceGuard, offline checks, privacy, and usability
 
 - **Request:** Fix audit findings 19–23 and 30; document and verify the changes.

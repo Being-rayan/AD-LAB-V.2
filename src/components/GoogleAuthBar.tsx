@@ -429,7 +429,7 @@ export function GoogleAuthBar() {
           <h1 className="text-2xl font-bold m-0">Lab 2 — JavaScript Tutorial</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-3 mb-6">
             Login with your Google email to continue. Your lesson progress is saved to your
-            account, and full-screen mode will start after login.
+            account. Fullscreen is optional; use the top-bar control if you want it.
           </p>
           {clientId ? (
             <div ref={loginScreenBtnRef} className="flex justify-center min-h-[44px]" />
